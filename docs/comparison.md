@@ -47,9 +47,11 @@ How to read these:
 
 Go builds labrig for Linux and macOS on both architectures and for Windows from any machine. From this
 host, Blood built only for the host itself. Linux x86-64 needs that system's C library files, Windows
-needs Microsoft's, and for macOS the build picked a linker that can't make macOS programs. CI is set up
-to build and check on x86-64, but it hasn't run: GitHub refuses to start jobs for this account because
-of its billing.
+needs Microsoft's, and for macOS the build picked a linker that can't make macOS programs. On
+GitHub Actions (`ubuntu-24.04`, x86-64), Blood built and passed all 40 unit tests; `scripts/parity.sh`
+matched 328 cases (11 wording-only) and exposed 8 real `SIGPIPE` differences on the closed-pipe cases
+(Go exits 141 under default `SIGPIPE`, whereas Blood ignores `SIGPIPE` and returns `EPIPE` / exit 1
+or 0 — hidden on the worker where the parent shell ignored `SIGPIPE`).
 
 ## Does it behave the same?
 

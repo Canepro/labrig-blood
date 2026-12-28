@@ -1,7 +1,7 @@
 # Field notes: copying labrig in Blood 0.0.25
 
-archgraph has [notes](https://github.com/Canepro/archgraph/blob/main/docs/blood-field-notes.md) from an
-earlier tool that only reads files. These add what came up with child processes, signals, locks and
+An earlier Blood experiment (`archgraph`, private repo) collected notes from a
+tool that only reads files. These add what came up with child processes, signals, locks and
 exact output. No crash or wrong result of the compiler turned up. The costs were refusals without a
 useful hint and gaps in the library.
 

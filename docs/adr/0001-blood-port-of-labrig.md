@@ -15,6 +15,9 @@ locks and terminals, or how it compares with Go on the same job.
 Copy labrig at commit b3b4158 in Blood, in a private repository of its own. Compare size, build time,
 run time and how well each language keeps side effects apart.
 
+Update (2026-12-28): Vincent approved making this repository public after a full secret and privacy
+sweep; it still publishes no releases, and `Canepro/labrig` remains the real CLI.
+
 Stack deviation: Blood over Go, because the comparison is the purpose. Nothing depends on this copy,
 and labrig itself doesn't change.
 

@@ -10,7 +10,7 @@ This is an experiment that copies [Canepro/labrig](https://github.com/Canepro/la
 - Never run this program or its tests against the real `labctl`. Use `tests/stub/labctl` through
   `LABRIG_LABCTL_BIN` with an empty environment, the way `scripts/parity.sh` does. A real call can
   start or destroy a paid playground.
-- Keep the repository private and publish no releases.
+- Public benchmark repository (made public 28 Dec 2026); publish no releases.
 
 ## Before you push
 
@@ -51,8 +51,8 @@ Blood's reference is on disk in `~/.blood/default/share/skill/`. Start with `SKI
 - To try something on a copy, such as a deliberate fault, set `BLOOD_CACHE_DIR` to a folder beside the
   copy and delete the two together. Otherwise each copy leaves up to 190 MB in `~/.cache/blood` that
   stays after the copy is gone.
-- Before you publish a build time, compare it with the ones in
-  [archgraph's notes](https://github.com/Canepro/archgraph/blob/main/docs/blood-field-notes.md). Runs
+- Before you publish a build time, compare it with our earlier `archgraph` Blood field notes (private
+  repo). Runs
   that fall into two groups aren't noise. `--self-profile` shows what each one did.
 - For a new Blood release, change `toolchain` in `package.blood` and the checksums in
   `toolchain.sha256`, run `scripts/install-blood.sh`, then `scripts/check.sh`.
