@@ -48,5 +48,11 @@ Blood's reference is on disk in `~/.blood/default/share/skill/`. Start with `SKI
 - `assets/bootstrap.sh`, `aliases.sh` and `aliases.ps1` are labrig's own files. Don't edit them here.
 - The files in `tests/golden/` were printed by Go's `FormatPlan`, because this host can't run a
   Windows build. Don't write them by hand.
+- To try something on a copy, such as a deliberate fault, set `BLOOD_CACHE_DIR` to a folder beside the
+  copy and delete the two together. Otherwise each copy leaves up to 190 MB in `~/.cache/blood` that
+  stays after the copy is gone.
+- Before you publish a build time, compare it with the ones in
+  [archgraph's notes](https://github.com/Canepro/archgraph/blob/main/docs/blood-field-notes.md). Runs
+  that fall into two groups aren't noise. `--self-profile` shows what each one did.
 - For a new Blood release, change `toolchain` in `package.blood` and the checksums in
   `toolchain.sha256`, run `scripts/install-blood.sh`, then `scripts/check.sh`.
