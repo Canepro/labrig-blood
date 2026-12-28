@@ -63,7 +63,7 @@ if [ -z "$shard" ]; then
   all=$work/all
   cat "$work"/report.* >"$all"
   if [ "$lock" = 0 ]; then printf 'same\t1\tup gives up on a lock that stays held\n' >>"$all"; else echo "NOT AS EXPECTED: giving up on the lock"; cat "$work/lock-said"; failed=1; fi
-  echo "$(grep -c ^same "$all" || true) cases match, $(grep -c ^reworded "$all" || true) differ in wording only, $(grep -c ^sigpipe "$all" || true) differ as expected on SIGPIPE, $(grep -c ^different "$all" || true) unexpected differences"
+  echo "$(grep -c ^same "$all" || true) cases match, $(grep -c ^reworded "$all" || true) differ in wording only, $(grep -c ^sigpipe "$all" || true) differ as expected on SIGPIPE, $(grep -c ^different "$all" || true) unexpected results"
   cat "$all" >"$report"
   exit "$failed"
 fi
@@ -178,24 +178,24 @@ run_one() { # BINARY OUTDIR ARGS...
 # Go stops on the first write in both modes. Blood respects the parent's choice to ignore SIGPIPE.
 expected_closed_pipe() {
   local ref=$work/go port=$work/blood
-  cmp -s "$ref/exit" <(echo 141) || return 1
-  [ ! -s "$ref/stderr" ] || return 1
-  if [ "$1" = up ] && [ -e "$ref/calls" ]; then return 1; fi
+  diff -u <(echo 141) "$ref/exit" || return 1
+  diff -u /dev/null "$ref/stderr" || return 1
+  if [ "${1-}" = up ] && [ -e "$ref/calls" ]; then echo "Go called labctl before stopping"; return 1; fi
   # The ordinary comparison already checks every file in the default case.
   if [ "$output" = default ]; then return 0; fi
   case "$*" in
     "init bash" | mise-config | "ls --json")
-      cmp -s "$port/exit" <(echo 1) || return 1
-      cmp -s "$port/stderr" <(echo 'labrig: write /dev/stdout: broken pipe') || return 1 ;;
+      diff -u <(echo 1) "$port/exit" || return 1
+      diff -u <(echo 'labrig: write /dev/stdout: broken pipe') "$port/stderr" || return 1 ;;
     ls | version | help | setup | "up docker -n x --no-equip --no-connect")
-      cmp -s "$port/exit" <(echo 0) || return 1
-      [ ! -s "$port/stderr" ] || return 1 ;;
-    *) return 1 ;;
+      diff -u <(echo 0) "$port/exit" || return 1
+      diff -u /dev/null "$port/stderr" || return 1 ;;
+    *) echo "No closed-pipe expectation for '$*'"; return 1 ;;
   esac
   # Only Blood gets past the "Starting" message. Check the whole call, including its arguments.
   local exclusions=(-x exit -x stderr)
-  if [ "$1" = up ]; then
-    cmp -s "$port/calls" <(echo '<playground><start><-q><--title><lab-x><docker>') || return 1
+  if [ "${1-}" = up ]; then
+    diff -u <(echo '<playground><start><-q><--title><lab-x><docker>') "$port/calls" || return 1
     exclusions+=(-x calls)
   fi
   diff -rq "${exclusions[@]}" "$ref" "$port" >/dev/null
@@ -218,7 +218,7 @@ compare() { # EXPECT NAME ARGS...
     local result=same
     diff -r "$work/go" "$work/blood" >"$work/diff" || result=different
     if [ "$output" = default ] || [ "$output" = ignore ]; then
-      if ! expected_closed_pipe "$@"; then
+      if ! expected_closed_pipe "$@" >>"$work/diff"; then
         result=different
       elif [ "$output" = ignore ]; then
         result=sigpipe
@@ -236,14 +236,17 @@ compare() { # EXPECT NAME ARGS...
   environment=()
   signal=
   output=
-  printf '%s\t%s\t%s\n' "$result" "$(cat "$work/go/exit")" "$name" >>"$report"
+  # An unexpected match also fails the case. Keep the observed result in the diagnostic below.
+  local reported=$result
+  if [ "$result" != "$expect" ]; then reported=different; fi
+  printf '%s\t%s\t%s\n' "$reported" "$(cat "$work/go/exit")" "$name" >>"$report"
   if [ "$result" = "$expect" ]; then
     if [ "$expect" = same ]; then matched=$((matched + 1)); else known=$((known + 1)); fi
     return
   fi
   broken=$((broken + 1))
   echo "NOT AS EXPECTED ($result, expected $expect): $name"
-  sed 's/^/    /' "$work/diff" | head -20
+  head -20 "$work/diff" | sed 's/^/    /'
 }
 same() { compare same "$@"; }
 # A list that both refuse, each in its own words after the same start, as docs/comparison.md says. It
