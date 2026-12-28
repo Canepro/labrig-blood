@@ -36,8 +36,10 @@ gives_up_on_the_lock() {
       echo '[]' >"$home/stub/list.json"
       exec 9>"$home/.cache/labrig/up.lock"
       flock 9
+      # An old file is no reason to break a lock that is held.
+      touch -d "1 hour ago" "$home/.cache/labrig/up.lock"
       code=0
-      env -i PATH="$PATH" HOME="$home" STUB_DIR="$home/stub" LABRIG_LABCTL_BIN="$stub/labctl" \
+      env -i PATH=/usr/bin:/bin HOME="$home" STUB_DIR="$home/stub" LABRIG_LABCTL_BIN="$stub/labctl" \
         "$binary" up -n x --max-slots 3 >"$home/said" 2>&1 9>&- || code=$?
       { sed "s#$home#HOME#g" "$home/said"; echo "exit $code"; cat "$home/stub/calls" 2>/dev/null || echo "no calls"; } >"$work/lock-$which.txt"
     ) &
