@@ -38,7 +38,7 @@ atomic renames and signal watching. None of it needed C.
 | No formatter | `blood fmt` isn't implemented | Kept to one style by hand |
 | Slow builds after a small change | Changing one word in one text takes about 2 s, and archgraph measured 2.5 s. `--self-profile` shows most of that in `lib_llvm`, which compiles again although one function changed | Nothing. `blood check` answers most questions without a build |
 | A second cache | `--db` moves the project's cache, but compiled code is also kept for the whole machine. That made a benchmark look fast | Set `BLOOD_CACHE_DIR` as well. It has to be outside any checkout |
-| The cache outlives the checkout | Deleting a folder leaves its 90 to 190 MB in `~/.cache/blood`. 24 copies for trying faults left 2 GB | Gave each copy a cache beside it. The `origin` file of an entry names its folder |
+| The cache outlives the checkout | Deleting a folder leaves its 90 to 190 MB in `~/.cache/blood`. 24 test copies left 2 GB | Gave each copy a cache beside it. The `origin` file of an entry names its folder |
 
 Three bugs were ours and worth knowing, because the type system catches none of them. All were about
 Ctrl-C, which Go hands to every child for you and Blood leaves to the program:
@@ -47,5 +47,5 @@ Ctrl-C, which Go hands to every child for you and Blood leaves to the program:
   comparison with Go found that.
 - The repair looked for the signal only when the child was quiet, so Ctrl-C did nothing while an install
   kept printing. A reviewer found that, and the comparison has a case for it now.
-- Nobody looked between two calls, so the next one still started and was ended right after. The same
+- Nobody looked between two calls, so the next one still started before it was ended. The second
   review found that, and a unit test covers it.
