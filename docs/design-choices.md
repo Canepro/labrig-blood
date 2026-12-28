@@ -13,7 +13,7 @@
 | One package, with a search that ties effects to files | A package for each effect, or a service for files like the one for labctl | More structure than 2,000 lines need. Either would let the compiler do what the search does |
 | Build the Go program from the public module at a fixed commit | Using a checkout of labrig | The comparison can't touch labrig and gives the same result on any machine |
 | Write the comparison in bash | Writing it in Go or Blood | It is mostly starting programs and comparing files |
-| Known differences must differ in wording and in nothing else | Leaving those cases out | The list can't go stale, and a real difference can't hide behind it |
+| Check the exact differences in JSON errors and closed pipes | Skipping those cases or inheriting the shell's signal setting | A new error or an extra launch request fails the comparison |
 | Refuse a list with one unreadable event, as Go does | Reading only the last event, the one that counts | A list that is partly unreadable shouldn't free a slot |
 | Measure builds from empty caches, with processor time | Wall time with the machine's cache | Earlier runs of the benchmark made Blood look faster than it is |
 | Take the Windows plan from Go's own output | Writing the expected text by hand | A mistake in reading the Go code would be in both |

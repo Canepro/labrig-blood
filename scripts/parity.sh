@@ -63,7 +63,7 @@ if [ -z "$shard" ]; then
   all=$work/all
   cat "$work"/report.* >"$all"
   if [ "$lock" = 0 ]; then printf 'same\t1\tup gives up on a lock that stays held\n' >>"$all"; else echo "NOT AS EXPECTED: giving up on the lock"; cat "$work/lock-said"; failed=1; fi
-  echo "$(grep -c ^same "$all" || true) cases match, $(grep -c ^reworded "$all" || true) differ in wording only, $(grep -c ^different "$all" || true) differ"
+  echo "$(grep -c ^same "$all" || true) cases match, $(grep -c ^reworded "$all" || true) differ in wording only, $(grep -c ^sigpipe "$all" || true) differ as expected on SIGPIPE, $(grep -c ^different "$all" || true) unexpected differences"
   cat "$all" >"$report"
   exit "$failed"
 fi
@@ -142,10 +142,13 @@ run_one() { # BINARY OUTDIR ARGS...
     sed -i '/^still busy$/d' "$out/stderr"
   elif [ "$output" = full ]; then
     env -i "${vars[@]}" "$binary" "$@" >/dev/full 2>"$out/stderr" </dev/null || code=$?
-  elif [ "$output" = closed ]; then
-    # The reader is gone before the program starts.
-    { sleep 0.2; env -i "${vars[@]}" "$binary" "$@" 2>"$out/stderr" </dev/null; echo $? >"$work/code"; } | true || true
-    code=$(cat "$work/code")
+  elif [ "$output" = default ] || [ "$output" = ignore ]; then
+    # Wait for the reader to close. Set SIGPIPE explicitly even if the parent shell ignores it.
+    local pipe_fd
+    exec {pipe_fd}> >(true)
+    wait "$!"
+    env -i "--$output-signal=PIPE" "${vars[@]}" "$binary" "$@" 1>&"$pipe_fd" 2>"$out/stderr" </dev/null || code=$?
+    exec {pipe_fd}>&-
   elif [ "$output" = locked ]; then
     # Another process holds the launch lock for a second.
     mkdir -p "$work/live/home/.cache/labrig"
@@ -169,6 +172,26 @@ run_one() { # BINARY OUTDIR ARGS...
   rm -rf "${work:?}/live"
 }
 
+# With default SIGPIPE, Go stops at the first write. Blood handles the write error itself.
+expected_sigpipe() {
+  local ref=$work/go port=$work/blood
+  cmp -s "$ref/exit" <(echo 141) && [ ! -s "$ref/stderr" ] || return 1
+  case "$*" in
+    "init bash" | mise-config | "ls --json")
+      cmp -s "$port/exit" <(echo 1) && cmp -s "$port/stderr" <(echo 'labrig: write /dev/stdout: broken pipe') || return 1 ;;
+    ls | version | help | setup | "up docker -n x --no-equip --no-connect")
+      cmp -s "$port/exit" <(echo 0) && [ ! -s "$port/stderr" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  # Only Blood gets past the "Starting" message. Check the whole call, including its arguments.
+  local exclusions=(-x exit -x stderr)
+  if [ "$1" = up ]; then
+    [ ! -e "$ref/calls" ] && cmp -s "$port/calls" <(echo '<playground><start><-q><--title><lab-x><docker>') || return 1
+    exclusions+=(-x calls)
+  fi
+  diff -rq "${exclusions[@]}" "$ref" "$port" >/dev/null
+}
+
 compare() { # EXPECT NAME ARGS...
   local expect=$1 name=$2 tries=0
   shift 2
@@ -185,6 +208,7 @@ compare() { # EXPECT NAME ARGS...
     run_one "$blood" "$work/blood" "$@"
     local result=same
     diff -r "$work/go" "$work/blood" >"$work/diff" || result=different
+    if [ "$expect" = sigpipe ] && expected_sigpipe "$@"; then result=sigpipe; fi
     if [ "$result" = different ] && [ "$expect" = reworded ]; then
       # Go refused the list, and Blood has to do the same with the same start of the message.
       sed -i -E 's/^(labrig: parse labctl JSON: ).+/\1/' "$work/go/stderr" "$work/blood/stderr"
@@ -539,12 +563,14 @@ done
 
 # Output that can't be written.
 usual
-for o in full closed; do
-  for c in "init bash" "mise-config" "ls --json" "ls" "version" "help" "setup" "up docker -n x --no-equip --no-connect"; do
-    output=$o
-    read -ra words <<<"$c"
-    same "$c with output $o" "${words[@]}"
-  done
+for c in "init bash" "mise-config" "ls --json" "ls" "version" "help" "setup" "up docker -n x --no-equip --no-connect"; do
+  read -ra words <<<"$c"
+  output=full
+  same "$c with output full" "${words[@]}"
+  output=ignore
+  same "$c with a closed pipe and SIGPIPE ignored" "${words[@]}"
+  output=default
+  compare sigpipe "$c with a closed pipe and default SIGPIPE" "${words[@]}"
 done
 output=locked
 same "up waits for the launch lock" up -n x --max-slots 9 --no-equip --no-connect

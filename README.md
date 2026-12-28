@@ -5,8 +5,9 @@ An experimental copy of [labrig](https://github.com/Canepro/labrig) written in
 tool. The Go version is the one to use.
 
 labrig starts and equips [iximiuz Labs](https://labs.iximiuz.com/) playgrounds through `labctl`, and
-sets up a workstation without admin rights. This copy has the same commands, flags, messages, exit
-codes and lock file. Its program is called `labrig` too, so keep it off your `PATH`.
+sets up a workstation without admin rights. This copy has the same commands, flags and lock file.
+If a pipe closes early, Blood can still ask `labctl` to start a playground after Go would have stopped.
+Both programs are called `labrig`, so keep this copy off your `PATH`.
 
 - [How the two compare](docs/comparison.md): size, build time, run time, and what matches
 - [Field notes](docs/blood-field-notes.md): what Blood made easy and what cost time
