@@ -41,7 +41,9 @@ if [ "$verb" = list ] && [ -e "$here/destroyed" ]; then
   n=$(($(cat "$here/reads" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$here/reads"
   # By then this list has been read, and labrig waits a second before it asks for the next.
-  if [ -e "$here/pause.mark" ]; then (sleep 0.3; echo pause >"$here/hanging") </dev/null >/dev/null 2>&1 & fi
+  if [ -e "$here/pause.mark" ]; then
+    (sleep 0.3; echo pause >"$here/hanging.new"; mv "$here/hanging.new" "$here/hanging") </dev/null >/dev/null 2>&1 &
+  fi
   for file in "list-after.$n.json" list-after.json list.json; do
     if [ -e "$here/$file" ]; then cat "$here/$file"; break; fi
   done

@@ -30,6 +30,7 @@ priv fn emit(text: str) needs { std.sys.Stdio } fails { End } {
     }
 }
 
+/// Errors and advice. Nowhere is left to report that these can't be written.
 priv fn warn(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(text) }
 
 // Dispatch

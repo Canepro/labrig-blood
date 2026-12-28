@@ -40,7 +40,7 @@ How to read these:
   for mistakes, so the fair match is `blood check` with `blood lint`.
 - The time for `ls` includes the stand-in for labctl that prints the list.
 - The Go size is with the flags labrig's releases use, `-s -w -trimpath`. A plain `go build` gives
-  4.94 MB. Blood with `--opt z` gives 0.61 MB, whose speed wasn't measured.
+  4.94 MB. Blood with `--opt z` gives 0.62 MB, whose speed wasn't measured.
 - The Blood source includes 4 KB of shell script kept as files. Go has the same scripts inside its code.
 
 ### Other platforms

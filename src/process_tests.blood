@@ -7,14 +7,17 @@ priv fn sh(script: str, streams: labrig.labctl.Streams) -> labrig.labctl.Answer 
 
 priv fn shell_as_labctl() -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("LABRIG_LABCTL_BIN", "/bin/sh")])? }
 
-layer Told(told: bool): labrig.pause.Pause {
+/// Says that labrig was told to stop, from the look after the first `quiet` ones on.
+layer Told(quiet: u64): labrig.pause.Pause {
+    let looks: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
     fn wait(ms: u64) fails { labrig.fault.Fault } {
-        if told { fail labrig.fault.Fault { message: "context canceled" } }
+        if looks.fetch_add(1, .Relaxed) >= quiet { fail labrig.fault.Fault { message: "context canceled" } }
     }
 }
 
 test "input, both outputs and the exit status come through" {
-    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(false), labrig.labctl.Labctl.Program } {
+    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(1_000_000), labrig.labctl.Labctl.Program } {
         let quiet = sh("echo out; echo err >&2; exit 3", .Quiet)?
         assert quiet.out == "out\n"
         assert quiet.err == "err\n"
@@ -28,11 +31,18 @@ test "input, both outputs and the exit status come through" {
 }
 
 test "a child is ended when labrig is told to stop" {
-    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(true), labrig.labctl.Labctl.Program } {
-        for streams in [labrig.labctl.Streams.Quiet, labrig.labctl.Streams.Install] {
+    for streams in [labrig.labctl.Streams.Quiet, labrig.labctl.Streams.Install] {
+        provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(1), labrig.labctl.Labctl.Program } {
             // Without the abort this would take a minute.
             let ended = try sh("exec sleep 60", streams)
             assert ended is .Err(f) && f.message == "signal: killed"
         }
+    }
+}
+
+test "nothing starts once labrig is told to stop" {
+    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(0), labrig.labctl.Labctl.Program } {
+        let refused = try sh("exit 0", .Quiet)
+        assert refused is .Err(f) && f.message == "context canceled"
     }
 }

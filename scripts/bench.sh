@@ -123,7 +123,7 @@ for n in 3 5000; do
   chmod +x "$work/labctl.$n"
 done
 
-echo; echo "## Run in ms: median of $runs launches taken in turns, and the fastest in brackets"
+echo; echo "## Run in ms: median of $runs launches taken in turns ($((runs / 4)) of the long list), and the fastest in brackets"
 # The memory is the median of 5 launches, and of the largest process: for a short list that is the
 # stand-in for labctl.
 printf 'command\tGo\tBlood\tGo MiB\tBlood MiB\n'

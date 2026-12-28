@@ -151,7 +151,10 @@ run_one() { # BINARY OUTDIR ARGS...
     mkdir -p "$work/live/home/.cache/labrig"
     flock "$work/live/home/.cache/labrig/up.lock" sleep 1 &
     local holder=$!
-    while flock -n "$work/live/home/.cache/labrig/up.lock" true; do sleep 0.01; done
+    while flock -n "$work/live/home/.cache/labrig/up.lock" true; do
+      kill -0 "$holder" 2>/dev/null || { echo "the lock was gone before it was seen held: $*"; exit 1; }
+      sleep 0.01
+    done
     env -i "${vars[@]}" "$binary" "$@" >"$out/stdout" 2>"$out/stderr" </dev/null || code=$?
     if kill -0 "$holder" 2>/dev/null; then echo "started while locked" >"$out/lock"; else echo "waited" >"$out/lock"; fi
     wait "$holder"

@@ -39,7 +39,12 @@ atomic renames and signal watching. None of it needed C.
 | Slow builds after a small change | Changing one word in one text takes about 2 s. `--self-profile` shows most of that in `lib_llvm`, which compiles again although one function changed | Nothing. `blood check` answers most questions without a build |
 | A second cache | `--db` moves the project's cache, but compiled code is also kept for the whole machine. That made a benchmark look fast | Set `BLOOD_CACHE_DIR` as well. It has to be outside any checkout |
 
-Two bugs were ours and worth knowing, because the type system catches neither. Reading a child's errors
-in small waits also received the signal to stop, and dropped it. The comparison with Go found that one.
-The repair then looked for the signal only when the child was quiet, so Ctrl-C did nothing while an
-install kept printing. A reviewer found that, and the comparison has a case for it now.
+Three bugs were ours and worth knowing, because the type system catches none of them. All were about
+Ctrl-C, which Go hands to every child for you and Blood leaves to the program:
+
+- Reading a child's errors in small waits also received the signal to stop, and dropped it. The
+  comparison with Go found that.
+- The repair looked for the signal only when the child was quiet, so Ctrl-C did nothing while an install
+  kept printing. A reviewer found that, and the comparison has a case for it now.
+- Nobody looked between two calls, so the next one still started and was ended right after. The same
+  review found that, and a unit test covers it.

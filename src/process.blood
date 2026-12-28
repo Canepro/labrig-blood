@@ -29,6 +29,8 @@ priv fn options(s: labrig.labctl.Streams) -> std.sys.SpawnOptions {
 }
 
 priv fn run(program: str, c: labrig.labctl.Call) -> labrig.labctl.Answer needs { std.sys.Process, std.sys.Stdio, labrig.pause.Pause } fails { labrig.fault.Fault } {
+    // Between two calls nobody looks, and the next one may start a playground.
+    labrig.pause.Pause.wait(0)?
     let command = std.sys.command(program)
     for a in c.args { std.sys.arg(mut command, a) }
     let child = try { std.sys.spawn_io(command, options(c.streams))? } catch {
