@@ -1,0 +1,550 @@
+/// The command line: reads the arguments, runs one command and picks the exit code.
+///
+/// Each command names what it may touch in its `needs`. `ls` can reach labctl but no file, and `init`
+/// can do nothing but print. Only `run` holds everything, because it picks the command.
+namespace labrig.cli
+
+const VERSION: str = "dev"
+const COMMIT: str = "none"
+const DATE: str = "unknown"
+
+/// Why a command ended without doing its work.
+priv enum End {
+    /// It was only asked for help.
+    Shown
+    Failed(labrig.fault.Fault)
+}
+
+priv fn stop(message: str) -> End { .Failed(labrig.fault.Fault { message: message.clone() }) }
+
+// Output
+
+/// Progress and results. Like the Go version it goes on when nobody reads them, because by then a
+/// playground may already be running.
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+/// Output that is the whole point of the command, so losing it is an error.
+priv fn emit(text: str) needs { std.sys.Stdio } fails { End } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        std.sys.IoError { kind, .. } => fail stop("write /dev/stdout: ${labrig.fault.reason(kind)}"),
+    }
+}
+
+priv fn warn(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(text) }
+
+// Dispatch
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, labrig.labctl.Labctl, labrig.pause.Pause } {
+    if args.is_empty() {
+        say(HELP)
+        return 0
+    }
+    let rest = args.slice(1, args.len())
+    try {
+        match args[0] {
+            "-h" | "--help" | "help" => say(HELP),
+            "version" | "--version" | "-v" => say("labrig $VERSION (commit $COMMIT, built $DATE)\n"),
+            "up" => up(rest)?,
+            "equip" => equip(rest)?,
+            "check" => check(rest)?,
+            "ssh" => ssh(rest)?,
+            "ls" | "list" => list(rest)?,
+            "down" | "rm" | "destroy" => down(rest)?,
+            "catalog" | "cat" => catalog(rest)?,
+            "init" => init(rest)?,
+            "mise-config" => mise_config(rest)?,
+            "setup" => setup(rest)?,
+            _ => {
+                warn("labrig: unknown command ${labrig.gotext.quote(args[0])}\n\n")
+                say(HELP)
+                return 2
+            },
+        }
+        0
+    } catch {
+        End.Shown => 0,
+        End.Failed(f) => {
+            warn("labrig: ${f.message}\n")
+            1
+        },
+    }
+}
+
+const HELP: str = """
+    labrig - Launch and equip iximiuz playgrounds and no-admin dev setups.
+
+    Usage:
+      labrig <command> [arguments] [flags]
+
+    Commands:
+      up [playground]    Start any iximiuz playground, auto-equip tools + aliases, and connect
+      equip [session]    Install tools + aliases into an already-running playground
+      check [session]    Inspect installed tools, mise config, and aliases in a playground
+      ssh [session]      SSH into a running playground by short name or ID
+      ls                 List active playgrounds and slot usage
+      down <session>     Destroy a playground and confirm removal (guards protected prefixes)
+      catalog            List available iximiuz playgrounds
+      init <shell>       Emit shell shortcuts + kubectl aliases (bash, zsh, pwsh)
+      mise-config        Print the generated mise.toml for selected profiles
+      setup              Print or apply no-admin local workstation setup (Windows/Mac/Linux)
+      version            Print version information
+
+    Environment variables:
+      LABRIG_MAX_SLOTS           Optional active slot limit (e.g. 5)
+      LABRIG_PROTECTED_PREFIXES  Comma-separated title prefixes labrig down/equip will never touch
+      LABRIG_DEFAULT_WITH        Default extra profiles (e.g. k8s,dev)
+      LABRIG_DEFAULT_PLAYGROUND  Default playground slug for 'labrig up' (default: ubuntu-26-04)
+
+    """
+
+// Flags that several commands share
+
+priv fn switch(name: str, usage: str) -> labrig.flags.Flag { labrig.flags.Flag { name: name.clone(), kind: .Switch, usage: usage.clone() } }
+
+priv fn text(name: str, usage: str) -> labrig.flags.Flag { labrig.flags.Flag { name: name.clone(), usage: usage.clone() } }
+
+priv fn short(name: str, kind: labrig.flags.Kind, full: str) -> labrig.flags.Flag {
+    labrig.flags.Flag { name: name.clone(), kind, usage: "shorthand for --$full", short_for: full.clone() }
+}
+
+priv fn protect() -> labrig.flags.Flag {
+    labrig.flags.Flag {
+        name: "protect-prefix", kind: .List,
+        usage: "additional comma-separated protected title prefixes (combines with LABRIG_PROTECTED_PREFIXES; repeatable)",
+    }
+}
+
+priv fn with(usage: str) -> labrig.flags.Flag needs { std.sys.Env } {
+    labrig.flags.Flag { name: "with", usage: usage.clone(), default: env("LABRIG_DEFAULT_WITH") }
+}
+
+const EXTRA_PROFILES: str = "comma-separated extra profiles (k8s,dev,iac,ops,full)"
+const FORCE: str = "install all profile tools even if a binary is already on PATH"
+const FIRST_MACHINE: str = "target machine inside the playground (defaults to first machine)"
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// Parses, and prints what Go's flag package prints when that ends the command.
+priv fn read(c: labrig.flags.Command, args: Vec<str>, flags_anywhere: bool) -> labrig.flags.Parsed needs { std.sys.Stdio } fails { End } {
+    try { if flags_anywhere { c.parse_anywhere(args)? } else { c.parse(args)? } } catch {
+        labrig.flags.Stop.Help => {
+            warn(c.help())
+            fail .Shown
+        },
+        labrig.flags.Stop.Mistake { message } => {
+            warn("$message\n${c.help()}")
+            fail stop(message)
+        },
+        labrig.flags.Stop.Early { message } => fail stop(message),
+    }
+}
+
+/// The slot limit from the flag, or else the environment. 0 is no limit.
+priv fn slot_limit(p: labrig.flags.Parsed) -> u64 needs { std.sys.Env } fails { End } {
+    if p.given("max-slots") is .Some(raw) {
+        let .Some(n) = labrig.gotext.natural(labrig.gotext.trim(raw)) else {
+            fail stop("invalid --max-slots ${labrig.gotext.quote(raw)}: must be a non-negative integer (0 disables)")
+        }
+        return n
+    }
+    let raw = labrig.gotext.trim(env("LABRIG_MAX_SLOTS"))
+    if raw.is_empty() { return 0 }
+    let .Some(n) = labrig.gotext.natural(raw) else {
+        fail stop("invalid LABRIG_MAX_SLOTS=${labrig.gotext.quote(raw)}: must be a non-negative integer (0 disables)")
+    }
+    n
+}
+
+/// The prefixes from the environment and the flags together. A flag adds to the environment and
+/// never replaces it.
+priv fn protected(p: labrig.flags.Parsed) -> Vec<str> needs { std.sys.Env } {
+    let all = labrig.profiles.split_list(env("LABRIG_PROTECTED_PREFIXES"))
+    all.append_move(p.list("protect-prefix"))
+    all
+}
+
+priv fn tools_for(playground: str, p: labrig.flags.Parsed, everything: bool) -> Vec<labrig.profiles.Tool> fails { End } {
+    let names = labrig.profiles.automatic(playground)
+    if everything { names.push("full") }
+    names.append_move(labrig.profiles.parse_list(p.text("with")))
+    lift(try labrig.profiles.resolve(names))?
+}
+
+/// Turns a fault from another module into the end of the command.
+priv fn lift<T: ?Discard>(move r: Result<T, labrig.fault.Fault>) -> T fails { End } {
+    match move r {
+        .Ok(v) => v,
+        .Err(f) => fail .Failed(f),
+    }
+}
+
+/// The one session a command is about: the first argument, or the only open one.
+priv fn chosen(p: labrig.flags.Parsed) -> labrig.session.Session needs { std.sys.Env, labrig.labctl.Labctl } fails { End } {
+    if p.args.len() > 1 { fail stop("expected at most one session name or ID, got ${p.args.len()}") }
+    let sessions = lift(try labrig.labctl.sessions(false))?
+    lift(try labrig.session.to_use(sessions, p.args.get_cloned(0) ?? "", protected(p)))?
+}
+
+priv fn place(id: str, p: labrig.flags.Parsed) -> labrig.labctl.Place {
+    labrig.labctl.Place { id: id.clone(), machine: p.text("machine"), user: p.text("user") }
+}
+
+// up
+
+/// How long a launch waits for another one on this machine.
+const LOCK_PATIENCE_MS: u64 = 15_000
+
+priv fn up(args: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, labrig.labctl.Labctl, labrig.pause.Pause } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "up",
+        about: "Usage: labrig up [playground] [flags]\n\nStart any iximiuz playground (default: ubuntu-26-04), equip it over SSH, and connect.\nShorthands: ubuntu, ubuntu24, debian, docker, podman, k3s, node, go, py (or any of the 37 catalog slugs).",
+        flags: [
+            text("name", "session title (prefixed with 'lab-' automatically unless already prefixed)"),
+            with(EXTRA_PROFILES),
+            text("machine", FIRST_MACHINE),
+            text("user", "SSH user inside the playground (defaults to playground default user)"),
+            switch("open", "open the playground in a browser instead of SSH"),
+            text("ide", "open the playground in a local IDE (antigravity|code|cursor|windsurf|zed)"),
+            switch("no-equip", "start the playground without installing tools or aliases"),
+            switch("no-connect", "start and equip without opening SSH, browser, or IDE"),
+            switch("force", FORCE),
+            switch("dry-run", "print the launch and tool plan without calling labctl"),
+            text("max-slots", "refuse launch when active sessions >= max-slots (0 disables; env LABRIG_MAX_SLOTS)"),
+            protect(),
+            short("n", .Text, "name"),
+            short("m", .Text, "machine"),
+        ],
+    }, args, true)?
+    if p.args.len() > 1 { fail stop("expected at most one playground name, got ${p.args.len()}") }
+    let slots = slot_limit(p)?
+    let slug = lift(try labrig.profiles.playground(p.args.get_cloned(0) ?? env("LABRIG_DEFAULT_PLAYGROUND")))?
+
+    let ide = std.text.lower(labrig.gotext.trim(p.text("ide")))
+    match ide {
+        "" | "antigravity" | "code" | "cursor" | "windsurf" | "zed" => (),
+        _ => fail stop("unsupported --ide ${labrig.gotext.quote(ide)} (supported: antigravity, code, cursor, windsurf, zed)"),
+    }
+    let ways: Vec<bool> = [p.is_on("open"), !ide.is_empty(), p.is_on("no-connect")]
+    if ways.filter({ on => on }).len() > 1 { fail stop("choose at most one of --open, --ide, or --no-connect") }
+
+    let title = title_for(p.text("name"), slug)?
+    if (labrig.session.Session { id: "", title: title.clone() }).protected_by(protected(p)) is .Some(prefix) {
+        fail stop("session title ${labrig.gotext.quote(title)} starts with protected prefix ${labrig.gotext.quote(prefix)}; choose a different --name")
+    }
+    let tools = tools_for(slug, p, false)?
+    let equips = !p.is_on("no-equip")
+
+    if p.is_on("dry-run") {
+        let out = "Dry run:\n  Playground: $slug\n  Title:      $title\n  Equip:      $equips (force=${p.is_on("force")}, tools=${tools.len()})\n"
+        if slots > 0 { out.push("  Max slots:  $slots\n") }
+        if equips { out.push("\n${labrig.profiles.render(tools)}") }
+        say(out)
+        return
+    }
+
+    let id = launch(slug, title, slots)?
+    say("Started playground $id ($title)\n")
+    if equips {
+        try { install(place(id, p), tools, p.is_on("force"))? } catch {
+            Trouble.Unsupported(_) => fail stop("playground $id ($title) is running, but equip does not support this distro by default (set LABRIG_ALLOW_UNSUPPORTED=1 to override).\nConnect with: labrig ssh $id  or destroy with: labrig down $id"),
+            Trouble.Other(message) => fail stop("playground $id ($title) is running, but equip failed: $message\nRetry with: labrig equip $id  or destroy with: labrig down $id"),
+        }
+    }
+
+    if p.is_on("no-connect") {
+        say("Ready. Connect with: labrig ssh $title\n")
+    } else if p.is_on("open") {
+        let url = lift(try labrig.labctl.open(id))?
+        if !url.is_empty() { say("$url\n") }
+    } else if !ide.is_empty() {
+        lift(try labrig.labctl.open_ide(ide, place(id, p)))?
+    } else {
+        lift(try labrig.labctl.shell(place(id, p)))?
+    }
+}
+
+/// The title for `--name`, or one made of the playground and the time.
+priv fn title_for(name: str, slug: str) -> str needs { std.sys.Clock } fails { End } {
+    let clean = labrig.gotext.trim(name)
+    if clean.is_empty() { return "lab-$slug-${std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%H%M")}" }
+    for gap in [" ", "\t", "\r", "\n"] {
+        if clean.contains(gap) { fail stop("invalid --name ${labrig.gotext.quote(name)}: spaces and control characters are not allowed") }
+    }
+    if std.text.lower(clean).starts_with("lab-") { clean } else { "lab-$clean" }
+}
+
+/// Starts a playground. With a slot limit, the count and the start happen under the launch lock.
+priv fn launch(slug: str, title: str, slots: u64) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, labrig.labctl.Labctl, labrig.pause.Pause } fails { End } {
+    if slots == 0 { return lift(try begin(slug, title))? }
+    let lock = lift(try labrig.disk.SlotLock.take(labrig.disk.lock_path(), LOCK_PATIENCE_MS))?
+    let started = try {
+        labrig.session.check_capacity(labrig.labctl.sessions(false)?, slots)?
+        begin(slug, title)?
+    }
+    labrig.disk.SlotLock.release(move lock)
+    lift(started)?
+}
+
+priv fn begin(slug: str, title: str) -> str needs { std.sys.Stdio, labrig.labctl.Labctl } fails { labrig.fault.Fault } {
+    say("Starting $slug ($title)...\n")
+    labrig.labctl.start(slug, title)?
+}
+
+// equip
+
+/// Why tools couldn't be installed. Both carry labctl's own ending.
+priv enum Trouble {
+    Unsupported(str)
+    Other(str)
+}
+
+priv fn install(to: labrig.labctl.Place, tools: Vec<labrig.profiles.Tool>, force: bool) needs { std.sys.Env, labrig.labctl.Labctl } fails { Trouble } {
+    let script = labrig.script.equip(tools, labrig.script.Mode { force, allow_unsupported: env("LABRIG_ALLOW_UNSUPPORTED") == "1" })
+    let a = try { labrig.labctl.run_script(to, script, .Install)? } catch {
+        labrig.fault.Fault { message } => fail .Other(message.clone()),
+    }
+    if a.exit is .Code { code: 0 } { return }
+    let ending = labrig.labctl.explain(a.exit)
+    // labctl can end with 2 for reasons of its own, so the script's words have to be there as well.
+    if a.exit is .Code { code: 2 } && a.err.contains(labrig.script.UNSUPPORTED) { fail .Unsupported(ending) }
+    fail .Other(ending)
+}
+
+priv fn equip(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, labrig.labctl.Labctl } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "equip",
+        about: "Usage: labrig equip [session] [flags]\n\nInstall your mise tools and kubectl aliases into an already-running playground over labctl ssh.",
+        flags: [
+            with(EXTRA_PROFILES),
+            text("machine", FIRST_MACHINE),
+            text("user", "SSH user inside the playground"),
+            switch("force", FORCE),
+            switch("dry-run", "print the equip plan without running SSH"),
+            protect(),
+            short("m", .Text, "machine"),
+        ],
+    }, args, true)?
+    let s = chosen(p)?
+    if s.protected_by(protected(p)) is .Some(prefix) {
+        fail stop("refusing to equip protected session ${labrig.gotext.quote(s.title)} (${s.id}) matching prefix ${labrig.gotext.quote(prefix)}")
+    }
+    let tools = tools_for(s.playground, p, false)?
+    if p.is_on("dry-run") {
+        say("Dry run equip:\n  Session:    ${s.name()} (${s.id})\n  Playground: ${s.playground}\n  Tools:      ${tools.len()} (force=${p.is_on("force")})\n\n${labrig.profiles.render(tools)}")
+        return
+    }
+    say("Equipping ${s.name()} (${s.id})...\n")
+    try { install(place(s.id, p), tools, p.is_on("force"))? } catch {
+        Trouble.Unsupported(ending) => fail stop("unsupported playground distro: $ending"),
+        Trouble.Other(message) => fail stop(message),
+    }
+}
+
+// check
+
+priv fn check(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, labrig.labctl.Labctl } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "check",
+        about: "Usage: labrig check [session] [flags]\n\nInspect which labrig tools, mise config, and shell aliases are installed inside a running playground (read-only).",
+        flags: [
+            with("comma-separated extra profiles to check (k8s,dev,iac,ops,full)"),
+            switch("all", "check all built-in profiles (equivalent to --with full)"),
+            text("machine", FIRST_MACHINE),
+            text("user", "SSH user inside the playground"),
+            protect(),
+            short("a", .Switch, "all"),
+            short("m", .Text, "machine"),
+            short("u", .Text, "user"),
+        ],
+    }, args, true)?
+    let s = chosen(p)?
+    let tools = tools_for(s.playground, p, p.is_on("all"))?
+    let a = lift(try labrig.labctl.run_script(place(s.id, p), labrig.script.check(tools), .Probe))?
+    if !(a.exit is .Code { code: 0 }) { fail stop(labrig.labctl.explain(a.exit)) }
+    say(lift(try labrig.script.report(s, tools, a.out))?)
+}
+
+// ssh
+
+priv fn ssh(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, labrig.labctl.Labctl } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "ssh",
+        about: "Usage: labrig ssh [session] [flags]\n\nConnect over SSH to a running playground by short name or ID.",
+        flags: [
+            text("machine", "target machine inside the playground"),
+            text("user", "SSH user inside the playground"),
+            protect(),
+            short("m", .Text, "machine"),
+            short("u", .Text, "user"),
+        ],
+    }, args, true)?
+    let s = chosen(p)?
+    lift(try labrig.labctl.shell(place(s.id, p)))?
+}
+
+// ls
+
+priv fn list(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, labrig.labctl.Labctl } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "ls",
+        about: "Usage: labrig ls [flags]\n\nList iximiuz playground sessions and active slot usage.",
+        flags: [
+            switch("all", "include stopped and recently terminated playgrounds"),
+            switch("json", "print machine-readable JSON"),
+            text("max-slots", "display slot usage against max-slots (0 disables; env LABRIG_MAX_SLOTS)"),
+            protect(),
+            short("a", .Switch, "all"),
+        ],
+    }, args, false)?
+    let slots = slot_limit(p)?
+    let sessions = lift(try labrig.labctl.sessions(p.is_on("all")))?
+    let prefixes = protected(p)
+    if p.is_on("json") {
+        emit(as_json(sessions, prefixes))?
+        return
+    }
+    if sessions.is_empty() {
+        say(if slots > 0 { "No active playgrounds (0/$slots slots used).\n" } else { "No active playgrounds.\n" })
+        return
+    }
+    let rows: Vec<Vec<str>> = [["ID", "TITLE", "PLAYGROUND", "STATE", "EXPIRES", "ROLE"]]
+    for s in sessions {
+        let role = if s.protected_by(prefixes) is .Some(_) { "protected" } else if std.text.lower(s.title).starts_with("lab-") { "lab" } else { "session" }
+        rows.push([labrig.gotext.head(s.id, 10), if s.title.is_empty() { "-" } else { s.title.clone() }, s.playground.clone(), s.state(), s.time_left(), role])
+    }
+    say(labrig.gotext.table(rows))
+    if slots > 0 { say("\nActive slots: ${labrig.session.live(sessions).len()}/$slots\n") }
+}
+
+/// The same bytes Go's encoder writes with an indent of two.
+priv fn as_json(sessions: Vec<labrig.session.Session>, prefixes: Vec<str>) -> str {
+    if sessions.is_empty() { return "[]\n" }
+    let items: Vec<str> = []
+    for s in sessions {
+        let fields = [
+            ("id", labrig.gotext.json_string(s.id)),
+            ("title", labrig.gotext.json_string(s.title)),
+            ("playground", labrig.gotext.json_string(s.playground)),
+            ("state", labrig.gotext.json_string(s.state())),
+            ("active", "${s.is_active()}"),
+            ("protected", "${s.protected_by(prefixes) is .Some(_)}"),
+            ("expiresIn", labrig.gotext.json_string(s.time_left())),
+            ("pageUrl", labrig.gotext.json_string(s.page_url)),
+        ]
+        let lines = ["    \"$key\": $value" for (key, value) in fields]
+        items.push("  {\n${std.text.join(lines, ",\n")}\n  }")
+    }
+    "[\n${std.text.join(items, ",\n")}\n]\n"
+}
+
+// down
+
+/// How often a removal is looked for, a second apart.
+const LOOKS: u64 = 5
+
+priv fn down(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, labrig.labctl.Labctl, labrig.pause.Pause } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "down",
+        about: "Usage: labrig down <session> [flags]\n       labrig down --id <id-prefix> [flags]\n\nDestroy a playground session and confirm its removal. Protected prefixes are never destroyed.",
+        flags: [text("id", "destroy by exact ID or unique ID prefix (never matches titles)"), protect()],
+    }, args, true)?
+    let by_id = p.given("id")
+    if by_id is .Some(_) && !p.args.is_empty() { fail stop("pass either a session name or --id, not both") }
+    if by_id is .None && p.args.len() != 1 {
+        fail stop("specify the exact session name or full ID to destroy (or use --id <prefix>; run 'labrig ls' to list active sessions)")
+    }
+    let sessions = lift(try labrig.labctl.sessions(false))?
+    let s = lift(if by_id is .Some(id) { try labrig.session.to_destroy_by_id(sessions, id) } else { try labrig.session.to_destroy(sessions, p.args[0]) })?
+    if s.protected_by(protected(p)) is .Some(prefix) {
+        fail stop("refusing to destroy protected session ${labrig.gotext.quote(s.title)} (${s.id}): matches protected prefix ${labrig.gotext.quote(prefix)}")
+    }
+    lift(try labrig.labctl.destroy(s.id))?
+    confirm_gone(s)?
+    say("Destroyed ${s.name()} (${s.id}).\n")
+}
+
+/// Looks until the session is gone from the list or known to be over. A state in between, or one
+/// labrig doesn't know, isn't proof.
+priv fn confirm_gone(s: labrig.session.Session) needs { labrig.labctl.Labctl, labrig.pause.Pause } fails { End } {
+    let state = ""
+    for look in 0..LOOKS {
+        if look > 0 {
+            try { labrig.pause.Pause.wait(1000)? } catch {
+                labrig.fault.Fault { message } => fail stop("destroy sent for ${s.id}, but confirmation wait interrupted: $message"),
+            }
+        }
+        let sessions = try { labrig.labctl.sessions(false)? } catch {
+            labrig.fault.Fault { message } => fail stop("destroy sent for ${s.id}, but confirmation check failed: $message"),
+        }
+        let .Some(at) = sessions.find_index({ x => x.id == s.id }) else { return }
+        if sessions[at].is_ended() { return }
+        state = sessions[at].state()
+    }
+    fail stop("destroy not confirmed: ${s.name()} (${s.id}) is still listed as $state")
+}
+
+// catalog, init, mise-config
+
+priv fn catalog(args: Vec<str>) needs { std.sys.Stdio, labrig.labctl.Labctl } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "catalog",
+        flags: [text("filter", "optional filter: my-custom, recent, popular, community"), short("f", .Text, "filter")],
+    }, args, false)?
+    for name in lift(try labrig.labctl.catalog(p.text("filter")))? { say("$name\n") }
+}
+
+priv fn init(args: Vec<str>) needs { std.sys.Stdio } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "init",
+        about: "Usage: labrig init <bash|zsh|pwsh> [flags]\n\nPrint shell aliases for eval or Invoke-Expression.",
+        flags: [switch("no-kube", "emit only labrig shortcuts without kubectl aliases")],
+    }, args, true)?
+    if p.args.len() != 1 { fail stop("specify a shell: labrig init bash | zsh | pwsh") }
+    emit(lift(try labrig.shellinit.render(p.args[0], !p.is_on("no-kube")))?)?
+}
+
+priv fn mise_config(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "mise-config",
+        flags: [with(EXTRA_PROFILES), text("playground", "optional playground slug to include auto-detected profiles (e.g. k3s)")],
+    }, args, false)?
+    let asked = p.text("playground")
+    let slug = if labrig.gotext.trim(asked).is_empty() { "" } else { lift(try labrig.profiles.playground(asked))? }
+    emit(labrig.profiles.render(tools_for(slug, p, false)?))?
+}
+
+// setup
+
+priv fn setup(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { End } {
+    let p = read(labrig.flags.Command {
+        name: "setup",
+        about: "Usage: labrig setup [flags]\n\nPrint or apply a no-admin local workstation setup (mise config + safe Windows User PATH).",
+        flags: [with(EXTRA_PROFILES), switch("apply", "write ~/.config/mise/conf.d/labrig.toml (and update User PATH safely on Windows)")],
+    }, args, false)?
+    let home = try { labrig.disk.home()? } catch {
+        labrig.fault.Fault { message } => fail stop("resolve home directory: $message"),
+    }
+    let given = labrig.gotext.trim(env("XDG_CONFIG_HOME"))
+    let base = if given.is_empty() { labrig.gotext.join(home, ".config") } else { given }
+    let on_windows = std.os.target() is .Windows
+    let root = labrig.gotext.join(home, "Tools")
+    let plan = labrig.setup.Plan {
+        config: labrig.gotext.join(base, "mise/conf.d/labrig.toml"),
+        tools: tools_for("", p, false)?,
+        has_mise: labrig.disk.is_on_path("mise"),
+        has_scoop: on_windows && labrig.disk.is_on_path("scoop"),
+        portable: if on_windows { labrig.disk.portable_tools(root) } else { [] },
+        tools_root: root,
+    }
+    say(if on_windows { labrig.setup.windows(plan) } else { labrig.setup.posix(plan, if std.os.target() is .MacOs { "darwin" } else { "linux" }) })
+    if !p.is_on("apply") {
+        say("\nRe-run with --apply to write the mise config (and safely update User PATH on Windows).\n")
+        return
+    }
+    lift(try labrig.disk.write_config(plan.config, plan.tools))?
+    say("\nWrote ${plan.config}\n")
+    if on_windows {
+        // The Go version edits the registry here. That isn't ported, so say so instead of leaving it out.
+        fail stop("updating the Windows User PATH isn't ported to Blood; add ${plan.tools_root} and mise's shims directory yourself")
+    }
+}

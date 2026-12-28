@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest commit matters, and the free minutes are shared with other repositories.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # x86-64 on purpose: development happens on arm64, so this covers the other architecture.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the C toolchain Blood links with
+        run: command -v clang ld.lld || { sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld; }
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - name: Check, lint, test, build and compare with the Go version
+        run: scripts/check.sh

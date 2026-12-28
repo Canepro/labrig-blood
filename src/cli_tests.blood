@@ -1,0 +1,135 @@
+namespace labrig.cli
+
+/// What a fake iximiuz answers, and what it was asked.
+struct World {
+    /// The session lists in turn. The last one stays.
+    lists: Vec<str>
+    next: u64 = 0
+    ssh_exit: u8 = 0
+    ssh_err: str = ""
+    /// Each call's arguments joined with spaces.
+    calls: Vec<str> = []
+    /// What went to standard input, for all calls together.
+    fed: str = ""
+}
+
+priv fn World.answer(mut w: World, c: labrig.labctl.Call) -> labrig.labctl.Answer {
+    let line = std.text.join(c.args, " ")
+    w.calls.push(line.clone())
+    w.fed.push(c.input)
+    if line.starts_with("playground list") {
+        let out = w.lists[w.next].clone()
+        w.next = std.num.min(w.next + 1, w.lists.len() - 1)
+        return labrig.labctl.Answer { exit: .Code(0), out }
+    }
+    if line.starts_with("playground start") { return labrig.labctl.Answer { exit: .Code(0), out: "a warning\nnew123\n" } }
+    if line.ends_with("-- sh -s") { return labrig.labctl.Answer { exit: .Code(w.ssh_exit), err: w.ssh_err.clone() } }
+    labrig.labctl.Answer { exit: .Code(0) }
+}
+
+layer FakeLabctl(world: std.sync.Shared<std.sync.Mutex<World>>): labrig.labctl.Labctl {
+    fn call(c: labrig.labctl.Call) -> labrig.labctl.Answer fails { labrig.fault.Fault } { world.with_mutex { w => w.answer(c) } }
+}
+
+/// Waiting takes no time. With `told`, labrig was told to stop.
+layer NoWait(told: bool): labrig.pause.Pause {
+    fn wait(ms: u64) fails { labrig.fault.Fault } {
+        if told { fail labrig.fault.Fault { message: "context canceled" } }
+    }
+}
+
+struct Ran { code: u8, out: str, err: str, calls: Vec<str>, fed: str }
+
+priv fn ran(args: Vec<str>, vars: Vec<(str, str)>, move w: World, told: bool) -> Ran fails { std.Malformed } {
+    let world = std.sync.Shared.new_mutex(move w)
+    defer std.sync.Shared.release_mutex(move world)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?), std.sys.Clock.Fixed, std.sys.Fs.Empty, std.sys.Stdio.Capture, FakeLabctl(world), NoWait(told) } {
+        let code = run(args)
+        let (calls, fed) = world.with_mutex { w => (w.calls.clone(), w.fed.clone()) }
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?, calls, fed }
+    }
+}
+
+priv fn session(id: str, title: str, state: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$title\",\"status\":{\"stateEvents\":[{\"state\":\"$state\"}]},\"playground\":{\"name\":\"docker\"}}"
+}
+
+priv const BOX: str = "{\"id\":\"id1\",\"title\":\"lab-box\",\"status\":{\"stateEvents\":[{\"state\":\"RUNNING\"}]},\"playground\":{\"name\":\"docker\"}}"
+
+test "up starts, equips over standard input and connects, without the SSH agent" {
+    let r = ran(["up", "k3s", "--name", "x", "--with", "dev", "--user", "root"], [], World { lists: ["[]"] }, false)?
+    assert r.err == ""
+    assert r.code == 0
+    assert r.calls == ["playground start -q --title lab-x k3s", "ssh --user root new123 -- sh -s", "ssh --user root new123"]
+    // k3s brings the Kubernetes tools along, and none of it is in the arguments above.
+    let tools = labrig.profiles.resolve(["k8s", "dev"]) catch { labrig.fault.Fault { .. } => [] }
+    assert r.fed == labrig.script.equip(tools, labrig.script.Mode { force: false, allow_unsupported: false })
+}
+
+test "a protected title, a bad limit and a dry run start nothing" {
+    let cases: Vec<(Vec<str>, u8)> = [
+        (["up", "--name", "ci-1", "--protect-prefix", "x-,lab-ci-"], 1),
+        (["up", "--max-slots", "-1"], 1),
+        (["up", "docker", "k3s"], 1),
+        (["up", "--open", "--no-connect"], 1),
+        (["up", "--dry-run"], 0),
+    ]
+    for (args, code) in cases {
+        let r = ran(args, [], World { lists: ["[]"] }, false)?
+        assert r.code == code
+        assert r.calls.is_empty()
+    }
+}
+
+test "a distribution that isn't supported is told apart from labctl's own failure" {
+    let odd = ran(["up", "alpine"], [], World { lists: ["[]"], ssh_exit: 2, ssh_err: "[labrig] Unsupported distro detected: Alpine" }, false)?
+    assert odd.code == 1
+    assert odd.err.contains("does not support this distro")
+    assert odd.err.contains("labrig down new123")
+    let broken = ran(["up", "alpine"], [], World { lists: ["[]"], ssh_exit: 2, ssh_err: "Error: no such machine" }, false)?
+    assert broken.err.contains("equip failed: exit status 2")
+}
+
+test "protected sessions are never equipped or destroyed, and a flag only adds prefixes" {
+    let one = "[${session("id1", "CI-box", "RUNNING")}]"
+    for command in ["equip", "down"] {
+        let r = ran([command.clone(), "CI-box", "--protect-prefix", "team-"], [("LABRIG_PROTECTED_PREFIXES", "ci-")], World { lists: [one.clone()] }, false)?
+        assert r.code == 1
+        assert r.err.contains("refusing to")
+        assert r.calls == ["playground list -o json"]
+    }
+}
+
+test "down succeeds only when the session is gone or over" {
+    let before = "[$BOX]"
+    let stopping = "[${session("id1", "lab-box", "STOPPING")}]"
+    let cases: Vec<(Vec<str>, u8, str)> = [
+        ([stopping.clone(), "[]"], 0, "Destroyed lab-box (id1).\n"),
+        ([stopping.clone(), "[${session("id1", "lab-box", "DESTROYED")}]"], 0, "Destroyed lab-box (id1).\n"),
+        ([stopping.clone(), stopping.clone()], 1, "still listed as STOPPING"),
+        (["[{\"id\":\"id1\"}]", "[{\"id\":\"id1\"}]"], 1, "still listed as UNKNOWN"),
+        (["", ""], 1, "confirmation check failed: empty output"),
+    ]
+    for (after, code, words) in cases {
+        let lists: Vec<str> = [before.clone()]
+        for a in after { lists.push(a.clone()) }
+        let r = ran(["down", "box"], [], World { lists }, false)?
+        assert "${r.out}${r.err}".contains(words)
+        assert r.code == code
+        assert r.calls[1] == "playground destroy -q id1"
+    }
+}
+
+test "being told to stop during a removal says that the destroy was sent" {
+    let r = ran(["down", "box"], [], World { lists: ["[$BOX]"] }, true)?
+    assert r.code == 1
+    assert r.err == "labrig: destroy sent for id1, but confirmation wait interrupted: context canceled\n"
+}
+
+test "help succeeds on standard error, and an unknown command ends with 2" {
+    let help = ran(["down", "-h"], [], World { lists: [""] }, false)?
+    assert help.code == 0
+    assert help.out == ""
+    assert help.err.starts_with("Usage: labrig down <session> [flags]\n")
+    assert ran(["frob"], [], World { lists: [""] }, false)?.code == 2
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# A stand-in for labctl. It never touches the network. STUB_DIR says how it behaves:
+#
+#   list.json             what `playground list` prints; list-after.json replaces it after a destroy,
+#                         and list-after.1.json, list-after.2.json ... are used in turn when present
+#   VERB.out, VERB.err    what a verb prints (start, ssh, shell, open, ide, destroy, catalog, list)
+#   VERB.code             its exit status
+#   VERB.kill             the signal it dies from
+#   VERB.hang             seconds to hang after reading its input; its process id goes to STUB_DIR/hanging
+#   pause.mark            says "pause" in STUB_DIR/hanging once a destroy has been looked for
+#
+# It records each call in STUB_DIR/calls, one argument per <...>, and what it was fed in STUB_DIR/stdin.
+set -u
+here=${STUB_DIR:?the stub needs STUB_DIR}
+{ printf '<%s>' "$@"; echo; } >>"$here/calls"
+case "${1-} ${2-}" in
+  "playground list") verb=list ;;
+  "playground start") verb=start ;;
+  "playground open") verb=open ;;
+  "playground destroy") verb=destroy ;;
+  "playground catalog") verb=catalog ;;
+  ide\ *) verb=ide ;;
+  ssh\ *) verb=shell; for a in "$@"; do [ "$a" = -- ] && verb=ssh; done ;;
+  *) echo "stub labctl: unexpected call: $*" >&2; exit 64 ;;
+esac
+[ "$verb" != ssh ] || [ -e "$here/ssh.deaf" ] || cat >"$here/stdin"
+if [ -e "$here/$verb.hang" ]; then
+  echo $$ >"$here/hanging.new"
+  mv "$here/hanging.new" "$here/hanging"
+  exec sleep "$(cat "$here/$verb.hang")"
+fi
+if [ "$verb" = list ] && [ -e "$here/destroyed" ]; then
+  n=$(($(cat "$here/reads" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$here/reads"
+  if [ -e "$here/pause.mark" ]; then echo pause >"$here/hanging"; fi
+  for file in "list-after.$n.json" list-after.json list.json; do
+    if [ -e "$here/$file" ]; then cat "$here/$file"; break; fi
+  done
+elif [ "$verb" = list ] && [ -e "$here/list.json" ]; then
+  cat "$here/list.json"
+fi
+if [ "$verb" = destroy ]; then touch "$here/destroyed"; fi
+if [ -e "$here/$verb.out" ]; then cat "$here/$verb.out"; fi
+if [ -e "$here/$verb.err" ]; then cat "$here/$verb.err" >&2; fi
+if [ -e "$here/$verb.kill" ]; then kill "-$(cat "$here/$verb.kill")" $$; fi
+if [ -e "$here/$verb.code" ]; then exit "$(cat "$here/$verb.code")"; fi

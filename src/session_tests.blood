@@ -1,0 +1,103 @@
+namespace labrig.session
+
+priv fn at(id: str, title: str, state: str) -> Session { Session { id: id.clone(), title: title.clone(), playground: "docker", event: state.clone() } }
+
+/// The id that `r` found, or its refusal.
+priv fn told(move r: Result<Session, labrig.fault.Fault>) -> str {
+    match move r {
+        .Ok(s) => s.id,
+        .Err(f) => f.message,
+    }
+}
+
+test "a list as labctl prints it is read" {
+    let text = r#"[{"id": "6b1ee82ebc65df05024972d4", "title": "", "expiresIn": 18295363,
+        "status": {"stateEvents": [{"state": "CREATED", "at": "x"}, {"state": "RUNNING"}], "machines": [{"name": "m", "state": "stopped"}]},
+        "playground": {"name": "ubuntu-26-04", "title": "Ubuntu"}, "pageUrl": "https://example.test/p"}]"#
+    let s = parse(text)?[0]
+    assert s == Session {
+        id: "6b1ee82ebc65df05024972d4", playground: "ubuntu-26-04", page_url: "https://example.test/p",
+        expires_in_ms: 18_295_363, event: "RUNNING", machines: ["STOPPED"],
+    }
+    assert s.is_active()
+    assert s.time_left() == "5h4m"
+    assert s.name() == "ubuntu-26-04 (6b1ee82e)"
+    assert parse("null")?.is_empty()
+    assert parse(" [] ")?.is_empty()
+}
+
+test "a list that could hide a session is refused" {
+    for bad in ["", "  \n", "{", "{}", "[{}]", "[null]", "[1]", r#"[{"id":" "}]"#, r#"[{"id":7}]"#, r#"[{"id":"a","status":[]}]"#, r#"[{"id":"a"}, {"title":"b"}]"#] {
+        assert (try parse(bad)) is .Err(_)
+    }
+}
+
+test "the most alive machine decides when there is no event" {
+    // Machines, state, active, ended
+    let cases: Vec<(Vec<str>, str, bool, bool)> = [
+        (["STOPPED", "RUNNING"], "RUNNING", true, false),
+        (["RUNNING", "STOPPED"], "RUNNING", true, false),
+        (["STOPPED", "STOPPING"], "STOPPING", false, false),
+        (["STOPPED", ""], "UNKNOWN", false, false),
+        (["STOPPED", "TERMINATED"], "STOPPED", false, true),
+        ([], "UNKNOWN", false, false),
+    ]
+    for (machines, state, active, ended) in cases {
+        let s = Session { id: "a", machines: machines.clone() }
+        assert s.state() == state
+        assert s.is_active() == active
+        assert s.is_ended() == ended
+    }
+}
+
+test "only a session known to be over frees its slot" {
+    let sessions: Vec<Session> = [at("a", "", "RUNNING"), at("b", "", "STOPPING"), at("c", "", ""), at("d", "", "DESTROYED")]
+    check_capacity(sessions, 4)?
+    check_capacity(sessions, 0)?
+    let full = try check_capacity(sessions, 3)
+    assert full is .Err(f) && f.message == "playground slot limit reached (3/3 active: docker (a), docker (b), docker (c)); destroy a session or wait for a slot"
+}
+
+test "a protected prefix ignores case and spaces, and an empty one protects nothing" {
+    let s = at("a", " CI-build", "RUNNING")
+    assert s.protected_by(["x-", " ci- "]) == .Some(" ci- ")
+    assert s.protected_by(["", " ", "build"]) is .None
+}
+
+test "destroying needs a whole name and one match" {
+    let sessions: Vec<Session> = [
+        at("dead1", "lab-cluster", "DESTROYED"),
+        at("6b1f44a2a262", "lab-cluster-prod", "RUNNING"),
+        at("abc123", "lab-first", "RUNNING"),
+        at("other9", "lab-abc123", "RUNNING"),
+    ]
+    assert told(try to_destroy(sessions, "LAB-cluster-prod")) == "6b1f44a2a262"
+    assert told(try to_destroy(sessions, "first")) == "abc123"
+    // A name whose session is gone reaches neither a longer title nor an id that starts like it.
+    for gone in ["cluster", "lab-cluster", "dead1", "6b1f44a2"] {
+        assert told(try to_destroy(sessions, gone)).starts_with("no active playground matching")
+    }
+    assert told(try to_destroy(sessions, "abc123")).starts_with("ambiguous match")
+    assert told(try to_destroy(sessions, " ")) == "session name or ID is required"
+
+    assert told(try to_destroy_by_id(sessions, "6B1F")) == "6b1f44a2a262"
+    assert told(try to_destroy_by_id(sessions, "lab-first")).starts_with("no active playground with ID")
+    assert told(try to_destroy_by_id([at("aa1", "", ""), at("aa2", "", "")], "aa")).starts_with("ambiguous ID prefix")
+}
+
+test "using prefers a whole id, then a whole title, then the start of either" {
+    let sessions: Vec<Session> = [at("web", "lab-x", "RUNNING"), at("b1", "web", "RUNNING"), at("b2", "lab-web", "RUNNING"), at("c1", "lab-db", "RUNNING")]
+    assert told(try to_use(sessions, "web", [])) == "web"
+    assert told(try to_use(sessions.slice(1, 4), "web", [])) == "b1"
+    assert told(try to_use(sessions.slice(2, 4), "web", [])) == "b2"
+    assert told(try to_use(sessions, "d", [])) == "c1"
+    assert told(try to_use(sessions, "b", [])).starts_with("ambiguous match")
+    assert told(try to_use(sessions, "nope", [])).starts_with("no playground matching")
+}
+
+test "without a name, the only open session that isn't protected is used" {
+    let sessions: Vec<Session> = [at("a", "ci-x", "RUNNING"), at("b", "lab-y", "RUNNING"), at("c", "lab-z", "STOPPING")]
+    assert told(try to_use(sessions, "", ["ci-"])) == "b"
+    assert told(try to_use(sessions, "", [])).starts_with("multiple active playgrounds")
+    assert told(try to_use(sessions, "", ["ci-", "lab-"])).starts_with("no active unprotected playground")
+}

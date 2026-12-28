@@ -1,0 +1,10 @@
+Package {
+    name: "labrig"
+    version: "0.1.0"
+    entry: "labrig.main"
+    toolchain: "0.0.25"
+    // The ceiling is the security model. There is no Net: labrig never opens a socket itself, and
+    // everything that reaches iximiuz goes through the labctl program that `process.blood` starts.
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+}

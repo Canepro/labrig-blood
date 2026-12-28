@@ -1,0 +1,173 @@
+/// The files labrig reads and writes on this machine: the launch lock, the mise config and the look
+/// for portable Windows tools. No other file opens one, apart from the search for labctl on `PATH`.
+namespace labrig.disk
+
+priv fn blame(what: str, e: std.sys.IoError) -> labrig.fault.Fault {
+    labrig.fault.Fault { message: "$what ${e.path}: ${labrig.fault.reason(e.kind)}" }
+}
+
+/// Go's `os.UserHomeDir`.
+pub fn home() -> str needs { std.sys.Env } fails { labrig.fault.Fault } {
+    let on_windows = std.os.target() is .Windows
+    let dir = std.sys.Env.var(if on_windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    if dir.is_empty() {
+        fail labrig.fault.Fault { message: if on_windows { "%userprofile% is not defined" } else { "$$HOME is not defined" } }
+    }
+    dir
+}
+
+pub fn is_on_path(program: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    std.sys.which(program, .AllowScripts) is .Some(_)
+}
+
+/// What a path leads to, or nothing if it can't be looked at.
+priv fn look(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+}
+
+/// Go's `os.MkdirAll`: every missing directory gets `mode`.
+priv fn make_dirs(dir: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if look(dir) is .Some(st) {
+        if st.kind is .Dir { return }
+        fail std.sys.IoError { kind: .NotDir, path: dir.clone() }
+    }
+    let above = std.path.parent(dir) ?? ""
+    if !above.is_empty() && above != dir { make_dirs(above, mode)? }
+    match try std.sys.Fs.create_dir_mode(dir, mode) {
+        .Ok(_) => (),
+        // Another program may have been quicker, and then the directory is there all the same.
+        .Err(e) => if !(e.kind is .Exists) { fail e },
+    }
+}
+
+// The launch lock
+
+/// Holds the lock file the Go version uses too, so launches from either wait for each other. The
+/// kernel lets go of it when the process ends, however it ends.
+pub linear struct SlotLock { priv file: std.os.Fd }
+
+pub fn lock_path() -> str needs { std.sys.Env } {
+    match try home() {
+        .Ok(dir) => labrig.gotext.join(dir, ".cache/labrig/up.lock"),
+        .Err(_) => labrig.gotext.join(std.sys.temp_dir(), "labrig-up.lock"),
+    }
+}
+
+/// Takes the lock, looking every 50 ms for up to `patience_ms`.
+pub fn SlotLock.take(path: str, patience_ms: u64) -> SlotLock needs { std.sys.Fs, std.sys.Clock, labrig.pause.Pause } fails { labrig.fault.Fault } {
+    try { make_dirs(std.path.parent(path) ?? ".", 0o700)? } catch {
+        e => fail blame("prepare slot lock directory: mkdir", e),
+    }
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600) catch {
+        std.sys.IoError { kind, .. } => fail labrig.fault.Fault { message: "open slot lock $path: open $path: ${labrig.fault.reason(kind)}" },
+    }
+    try { wait_for(file, path, std.sys.Clock.now() + patience_ms * 1_000_000)? } catch {
+        e => {
+            std.sys.Fs.close_quiet(move file)
+            fail e
+        },
+    }
+    SlotLock { file: move file }
+}
+
+priv fn wait_for(file: std.os.Fd, path: str, deadline: u64) needs { std.sys.Fs, std.sys.Clock, labrig.pause.Pause } fails { labrig.fault.Fault } {
+    loop {
+        match try std.sys.Fs.lock(file, .ExclusiveNonBlocking) {
+            .Ok(_) => return,
+            .Err(e) => if !(e.kind is .WouldBlock) {
+                fail labrig.fault.Fault { message: "acquire slot lock $path: ${labrig.fault.reason(e.kind)}" }
+            },
+        }
+        if std.sys.Clock.now() > deadline {
+            fail labrig.fault.Fault { message: "another labrig launch is in progress; timed out waiting for local lock ($path)" }
+        }
+        labrig.pause.Pause.wait(50)?
+    }
+}
+
+pub fn SlotLock.release(move l: SlotLock) needs { std.sys.Fs } {
+    let SlotLock { file } = move l
+    std.sys.Fs.close_quiet(move file)
+}
+
+// The mise config
+
+/// Adds `tools` to the config at `path`. It replaces the file in one step and keeps its permissions;
+/// a new one is readable by its owner only.
+pub fn write_config(path: str, tools: Vec<labrig.profiles.Tool>) needs { std.sys.Fs } fails { labrig.fault.Fault } {
+    try { make_dirs(std.path.parent(path) ?? ".", 0o755)? } catch {
+        e => fail blame("create mise conf.d directory: mkdir", e),
+    }
+    let before: Option<str> = try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { kind, .. } => {
+            let step = if kind is .IsDir { "read" } else { "open" }
+            fail labrig.fault.Fault { message: "read existing $path: $step $path: ${labrig.fault.reason(kind)}" }
+        },
+    }
+    try { replace(path, labrig.profiles.merge(before ?? "", tools))? } catch {
+        e => fail blame("write $path: open", e),
+    }
+}
+
+priv fn replace(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mode: u32 = if look(path) is .Some(st) { st.mode.to_u32() & 0o777 } else { 0o600 }
+    let (_, nonce) = std.sys.Fs.temp_seed("labrig")
+    let temp = labrig.gotext.join(std.path.parent(path) ?? ".", ".labrig-tmp-$nonce")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, 0o600)?
+    errdefer discard(temp)
+    try {
+        std.sys.Fs.write_all(file, text)?
+        std.sys.set_file_mode(file, mode)?
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(move file)
+            fail e
+        },
+    }
+    std.sys.Fs.close(move file)?
+    std.sys.Fs.rename(temp, path)?
+}
+
+/// Takes back the temporary file of a write that failed. The write's own error is the news.
+priv fn discard(temp: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(temp) }
+
+// Portable Windows tools
+
+/// The first program of each portable tool that is unpacked under `root`, and the directories it
+/// needs on `PATH`.
+pub fn portable_tools(root: str) -> Vec<labrig.setup.Portable> needs { std.sys.Fs } {
+    let found: Vec<labrig.setup.Portable> = []
+    for tool in labrig.setup.WINDOWS_TOOLS {
+        let base = labrig.gotext.join(root, tool.name)
+        let .Some(program) = first_program(base, tool.programs.split(" ")) else { continue }
+        let dirs: Vec<str> = []
+        if !tool.is_gui {
+            dirs.push(std.path.parent(program) ?? base.clone())
+            for extra in tool.more_dirs.split(" ") {
+                let dir = labrig.gotext.join(base, extra)
+                if !extra.is_empty() && look(dir) is .Some(st) && st.kind is .Dir { dirs.push(dir) }
+            }
+        }
+        found.push(labrig.setup.Portable { name: tool.name.clone(), program, dirs, is_gui: tool.is_gui })
+    }
+    found
+}
+
+priv fn first_program(base: str, names: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for name in names {
+        if (try name.split_once("*")).ok() is .Some(parts) {
+            let matching: Vec<str> = []
+            for e in std.sys.Fs.list(base) ?? [] {
+                let fits = e.name.len() >= parts.before.len() + parts.after.len()
+                if fits && e.name.starts_with(parts.before) && e.name.ends_with(parts.after) { matching.push(e.name.clone()) }
+            }
+            matching.sort()
+            if !matching.is_empty() { return .Some(labrig.gotext.join(base, matching[0])) }
+        } else {
+            let path = labrig.gotext.join(base, name)
+            if look(path) is .Some(st) && !(st.kind is .Dir) { return .Some(path) }
+        }
+    }
+    .None
+}

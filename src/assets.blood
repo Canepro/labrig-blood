@@ -1,0 +1,818 @@
+/// Generated from assets/ by scripts/embed-assets.sh. Change the files there, then run it again.
+namespace labrig.assets
+
+/// `assets/bootstrap.sh`
+pub const BOOTSTRAP: str = r###"#!/usr/bin/env bash
+# labrig Linux/macOS user-space bootstrapper.
+#
+# Runs with zero sudo/admin privileges either:
+#   1. Standalone in any Ubuntu/Debian/Fedora/Docker/K3s VM:
+#      curl -fsSL https://raw.githubusercontent.com/Canepro/labrig/main/bootstrap.sh | bash
+#      curl -fsSL https://raw.githubusercontent.com/Canepro/labrig/main/bootstrap.sh | LABRIG_WITH=k8s,dev bash
+#   2. Driven by `labrig up` / `labrig equip` over `labctl ssh`.
+
+set -euo pipefail
+
+LABRIG_REPO_RAW="${LABRIG_REPO_RAW:-https://raw.githubusercontent.com/Canepro/labrig/main}"
+LABRIG_FORCE="${LABRIG_FORCE:-0}"
+LABRIG_ALLOW_UNSUPPORTED="${LABRIG_ALLOW_UNSUPPORTED:-0}"
+LABRIG_WITH="${LABRIG_WITH:-}"
+
+log() { printf '[labrig] %s\n' "$*"; }
+warn() { printf '[labrig] WARN: %s\n' "$*" >&2; }
+die() { printf '[labrig] ERROR: %s\n' "$*" >&2; exit 1; }
+
+check_platform() {
+  if [ "$LABRIG_ALLOW_UNSUPPORTED" = "1" ]; then
+    return 0
+  fi
+  if [ -f /etc/alpine-release ]; then
+    printf '[labrig] Unsupported distro detected: Alpine Linux (musl libc).\n' >&2
+    printf '[labrig] Prebuilt mise tool binaries target glibc Linux. Use apk inside Alpine or set LABRIG_ALLOW_UNSUPPORTED=1.\n' >&2
+    exit 2
+  fi
+  if [ -f /etc/NIXOS ]; then
+    printf '[labrig] Unsupported distro detected: NixOS.\n' >&2
+    printf '[labrig] Use nix-shell / nix profile on NixOS or set LABRIG_ALLOW_UNSUPPORTED=1.\n' >&2
+    exit 2
+  fi
+}
+
+default_tool_specs() {
+  # Format: mise_key|binary_name|version
+  cat <<'EOF'
+jq|jq|latest
+yq|yq|latest
+ripgrep|rg|latest
+fd|fd|latest
+bat|bat|latest
+eza|eza|latest
+fzf|fzf|latest
+zoxide|zoxide|latest
+github-cli|gh|latest
+starship|starship|latest
+EOF
+
+  local with_csv="$LABRIG_WITH"
+  if [ -z "$with_csv" ]; then
+    return 0
+  fi
+
+  local item
+  local IFS=','
+  for item in $with_csv; do
+    item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$item" in
+      ""|core)
+        ;;
+      k8s)
+        cat <<'EOF'
+kubectl|kubectl|latest
+helm|helm|latest
+k9s|k9s|latest
+stern|stern|latest
+EOF
+        ;;
+      dev)
+        cat <<'EOF'
+go|go|latest
+uv|uv|latest
+node|node|lts
+pnpm|pnpm|latest
+bun|bun|latest
+shellcheck|shellcheck|latest
+delta|delta|latest
+EOF
+        ;;
+      iac)
+        cat <<'EOF'
+terraform|terraform|latest
+opentofu|tofu|latest
+EOF
+        ;;
+      ops)
+        cat <<'EOF'
+tmux|tmux|latest
+lazydocker|lazydocker|latest
+lazygit|lazygit|latest
+xh|xh|latest
+dive|dive|latest
+trivy|trivy|latest
+EOF
+        ;;
+      full)
+        cat <<'EOF'
+kubectl|kubectl|latest
+helm|helm|latest
+k9s|k9s|latest
+stern|stern|latest
+go|go|latest
+uv|uv|latest
+node|node|lts
+pnpm|pnpm|latest
+bun|bun|latest
+shellcheck|shellcheck|latest
+delta|delta|latest
+terraform|terraform|latest
+opentofu|tofu|latest
+tmux|tmux|latest
+lazydocker|lazydocker|latest
+lazygit|lazygit|latest
+xh|xh|latest
+dive|dive|latest
+trivy|trivy|latest
+EOF
+        ;;
+      *)
+        die "Unknown profile in LABRIG_WITH: '$item' (valid: core, k8s, dev, iac, ops, full)"
+        ;;
+    esac
+  done
+}
+
+ensure_mise() {
+  if command -v mise >/dev/null 2>&1; then
+    command -v mise
+    return 0
+  fi
+  if [ -x "$HOME/.local/bin/mise" ]; then
+    printf '%s\n' "$HOME/.local/bin/mise"
+    return 0
+  fi
+  command -v curl >/dev/null 2>&1 || die "curl is required to install mise"
+  log "Installing mise into $HOME/.local/bin/mise (user space, no sudo)..." >&2
+  mkdir -p "$HOME/.local/bin"
+  curl -fsSL https://mise.run | MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh >/dev/null
+  [ -x "$HOME/.local/bin/mise" ] || die "mise installer finished but $HOME/.local/bin/mise is missing"
+  printf '%s\n' "$HOME/.local/bin/mise"
+}
+
+resolve_rc_target() {
+  local path="$1"
+  local hops=0
+  while [ -L "$path" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 40 ]; then
+      die "Too many symlink levels resolving $1"
+    fi
+    local link_target
+    link_target="$(readlink "$path")"
+    case "$link_target" in
+      /*) path="$link_target" ;;
+      *) path="$(dirname "$path")/$link_target" ;;
+    esac
+  done
+  printf '%s\n' "$path"
+}
+
+write_shell_block() {
+  local rc_file="$1"
+  local shell_name="$2"
+  local start_marker="# >>> labrig >>>"
+  local end_marker="# <<< labrig <<<"
+  local target_file
+  local target_dir
+  local tmp_file
+
+  target_file="$(resolve_rc_target "$rc_file")"
+  target_dir="$(dirname "$target_file")"
+  if [ ! -d "$target_dir" ]; then
+    die "Cannot update $rc_file: parent directory $target_dir does not exist"
+  fi
+
+  if [ -e "$target_file" ]; then
+    if ! awk -v s="$start_marker" -v e="$end_marker" '
+      $0 == s {
+        if (in_block) { exit 2 }
+        in_block = 1
+        next
+      }
+      $0 == e {
+        if (!in_block) { exit 3 }
+        in_block = 0
+        next
+      }
+      END {
+        if (in_block) { exit 4 }
+      }
+    ' "$target_file"; then
+      die "Unbalanced labrig marker block in $rc_file; refusing to modify shell config"
+    fi
+  else
+    : > "$target_file"
+  fi
+
+  tmp_file="$(mktemp "$target_dir/.labrig-rc.XXXXXX")"
+  if ! awk -v s="$start_marker" -v e="$end_marker" '
+    $0 == s { skip = 1; next }
+    $0 == e { skip = 0; next }
+    !skip { print }
+  ' "$target_file" > "$tmp_file"; then
+    rm -f "$tmp_file"
+    die "Failed to prepare updated shell config for $rc_file"
+  fi
+
+  cat >> "$tmp_file" <<EOF
+$start_marker
+case ":\$PATH:" in
+  *":\$HOME/.local/bin:"*) ;;
+  *) export PATH="\$HOME/.local/bin:\$PATH" ;;
+esac
+if [ -x "\$HOME/.local/bin/mise" ]; then
+  eval "\$("\$HOME/.local/bin/mise" activate $shell_name)"
+elif command -v mise >/dev/null 2>&1; then
+  eval "\$(mise activate $shell_name)"
+fi
+if [ -f "\${XDG_CONFIG_HOME:-\$HOME/.config}/labrig/kube_aliases.sh" ]; then
+  . "\${XDG_CONFIG_HOME:-\$HOME/.config}/labrig/kube_aliases.sh"
+fi
+case \$- in
+  *i*)
+    command -v zoxide >/dev/null 2>&1 && eval "\$(zoxide init $shell_name)"
+    command -v starship >/dev/null 2>&1 && eval "\$(starship init $shell_name)"
+    ;;
+esac
+$end_marker
+EOF
+
+  if [ -e "$target_file" ]; then
+    chmod --reference="$target_file" "$tmp_file" 2>/dev/null || true
+  fi
+  mv "$tmp_file" "$target_file"
+}
+
+install_aliases() {
+  local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  local target="$config_home/labrig/kube_aliases.sh"
+  mkdir -p "$config_home/labrig"
+  if [ -n "${LABRIG_ALIASES_B64:-}" ]; then
+    printf '%s' "$LABRIG_ALIASES_B64" | base64 -d > "$target"
+    return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL "${LABRIG_REPO_RAW}/aliases/bash.sh" -o "$target" 2>/dev/null; then
+      return 0
+    fi
+    warn "Could not download kube_aliases.sh from ${LABRIG_REPO_RAW}; continuing without aliases."
+  fi
+}
+
+is_preinstalled_outside_mise() {
+  local bin="$1"
+  local mise_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mise"
+  local resolved
+  resolved="$(command -v "$bin" 2>/dev/null || true)"
+  if [ -z "$resolved" ]; then
+    return 1
+  fi
+  case "$resolved" in
+    "$mise_data_dir"/*|"$HOME/.local/share/mise"/*)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+main() {
+  check_platform
+
+  local mise_shims="${XDG_DATA_HOME:-$HOME/.local/share}/mise/shims"
+  export PATH="$HOME/.local/bin:$mise_shims:$HOME/.local/share/mise/shims:$PATH"
+
+  local specs
+  if [ -n "${LABRIG_TOOL_SPECS_B64:-}" ]; then
+    specs="$(printf '%s' "$LABRIG_TOOL_SPECS_B64" | base64 -d)"
+  elif [ -n "${LABRIG_TOOL_SPECS:-}" ]; then
+    specs="$LABRIG_TOOL_SPECS"
+  else
+    specs="$(default_tool_specs)"
+  fi
+
+  local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  local conf_dir="$config_home/mise/conf.d"
+  local conf_file="$conf_dir/labrig.toml"
+  mkdir -p "$conf_dir"
+
+  local -a managed_keys=()
+  local -a managed_vers=()
+  local existing_seen="|"
+
+  # Preserve previously managed tools when composing profiles incrementally.
+  if [ -f "$conf_file" ]; then
+    local existing_line ex_key ex_ver
+    while IFS= read -r existing_line; do
+      case "$existing_line" in
+        \"*\"*=*\"*\")
+          ex_key="${existing_line#\"}"
+          ex_key="${ex_key%%\"*}"
+          ex_ver="${existing_line#*=}"
+          ex_ver="${ex_ver#*\"}"
+          ex_ver="${ex_ver%%\"*}"
+          if [ -n "$ex_key" ] && [ -n "$ex_ver" ]; then
+            case "$existing_seen" in
+              *"|$ex_key|"*) ;;
+              *)
+                existing_seen="${existing_seen}${ex_key}|"
+                managed_keys+=("$ex_key")
+                managed_vers+=("$ex_ver")
+                ;;
+            esac
+          fi
+          ;;
+      esac
+    done < "$conf_file"
+  fi
+
+  local skipped=""
+  local queued=""
+  local req_seen="|"
+
+  while IFS='|' read -r key bin ver; do
+    [ -z "$key" ] && continue
+    case "$req_seen" in
+      *"|$key|"*) continue ;;
+    esac
+    req_seen="${req_seen}${key}|"
+
+    local already_managed=0
+    local i
+    for ((i = 0; i < ${#managed_keys[@]}; i++)); do
+      if [ "${managed_keys[$i]}" = "$key" ]; then
+        already_managed=1
+        managed_vers[i]="$ver"
+        break
+      fi
+    done
+
+    if [ "$already_managed" -eq 0 ] && [ "$LABRIG_FORCE" != "1" ] && is_preinstalled_outside_mise "$bin"; then
+      skipped="${skipped:+$skipped, }$bin"
+      continue
+    fi
+
+    if [ "$already_managed" -eq 0 ]; then
+      managed_keys+=("$key")
+      managed_vers+=("$ver")
+    fi
+
+    # Always reconcile managed tools through mise so stale or broken shims are
+    # repaired; mise skips already-installed tools idempotently.
+    queued="${queued:+$queued, }$key@$ver"
+  done <<< "$specs"
+
+  if [ -n "$skipped" ]; then
+    log "Already installed (skipping): $skipped"
+  fi
+
+  local mise_bin=""
+  if [ "${#managed_keys[@]}" -gt 0 ]; then
+    local conf_tmp
+    conf_tmp="$(mktemp "$conf_dir/.labrig.toml.XXXXXX")"
+    {
+      printf '# Managed by labrig. Pin overrides in ~/.config/mise/conf.d/zz-local.toml\n'
+      printf '[tools]\n'
+      local idx
+      for ((idx = 0; idx < ${#managed_keys[@]}; idx++)); do
+        printf '"%s" = "%s"\n' "${managed_keys[$idx]}" "${managed_vers[$idx]}"
+      done
+    } > "$conf_tmp"
+    mv "$conf_tmp" "$conf_file"
+  fi
+
+  if [ -n "$queued" ]; then
+    mise_bin="$(ensure_mise)"
+    log "Installing via mise: $queued"
+    MISE_YES=1 "$mise_bin" trust "$conf_file" >/dev/null 2>&1 || true
+    MISE_YES=1 "$mise_bin" install
+  else
+    log "All requested tools are already present."
+  fi
+
+  install_aliases
+  write_shell_block "$HOME/.bashrc" "bash"
+  if [ -f "$HOME/.zshrc" ] || [ -L "$HOME/.zshrc" ]; then
+    write_shell_block "$HOME/.zshrc" "zsh"
+  fi
+
+  log "Ready. Run 'source ~/.bashrc' (or open a new shell) to activate shims and aliases."
+}
+
+main "$@"
+"###
+
+/// `assets/aliases.sh`
+pub const BASH_ALIASES: str = r###"# labrig Kubernetes and shell shortcuts for Bash and Zsh
+# Works on Linux, macOS, and WSL. Requires kubectl on PATH for k* shortcuts.
+
+alias k='kubectl'
+
+# Everyday file listing shortcuts when eza is installed
+if command -v eza >/dev/null 2>&1; then
+  alias ll='eza -la --icons --git'
+  alias lt='eza --tree --level=2 --icons'
+fi
+
+# Common resources
+alias kgp='kubectl get pods'
+alias kgs='kubectl get svc'
+alias kgn='kubectl get nodes'
+alias kgi='kubectl get ingress'
+alias kgns='kubectl get ns'
+
+# Describe
+alias kdp='kubectl describe pod'
+alias kds='kubectl describe svc'
+alias kdi='kubectl describe ingress'
+
+# Logs
+alias kl='kubectl logs'
+alias klf='kubectl logs -f'
+
+# Apply / Delete
+alias kaf='kubectl apply -f'
+alias kdf='kubectl delete -f'
+
+# Namespace helpers
+kctx() {
+  if [ -z "${1:-}" ]; then
+    printf 'Usage: kctx <namespace>\n' >&2
+    return 1
+  fi
+  kubectl config set-context --current --namespace="$1"
+}
+
+kctxr() {
+  kubectl config view --minify --output 'jsonpath={..namespace}'; printf '\n'
+}
+
+# Tail logs from a pod in the current or specified namespace.
+# Usage:
+#   klogs <pod> [kubectl-flags...]
+#   klogs -n <namespace> <pod> [kubectl-flags...]
+#   klogs <namespace> <pod> [kubectl-flags...]
+klogs() {
+  if [ $# -lt 1 ]; then
+    printf 'Usage: klogs [namespace] <pod> [kubectl-flags...]\n' >&2
+    return 1
+  fi
+  if [ "$1" = "-n" ] || [ "$1" = "--namespace" ]; then
+    if [ $# -lt 3 ]; then
+      printf 'Usage: klogs -n <namespace> <pod> [kubectl-flags...]\n' >&2
+      return 1
+    fi
+    local ns="$2"
+    local pod="$3"
+    shift 3
+    kubectl logs -n "$ns" -f "$pod" "$@"
+    return $?
+  fi
+  if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then
+    local ns="$1"
+    local pod="$2"
+    shift 2
+    kubectl logs -n "$ns" -f "$pod" "$@"
+    return $?
+  fi
+  local pod="$1"
+  shift 1
+  kubectl logs -f "$pod" "$@"
+}
+
+# Exec into a pod with proper argument quoting.
+# Usage:
+#   kexec <pod> [-- cmd...]
+#   kexec -n <namespace> <pod> [-- cmd...]
+#   kexec <namespace> <pod> [cmd...]
+kexec() {
+  if [ $# -lt 1 ]; then
+    printf 'Usage: kexec [-n <namespace>] <pod> [-- cmd...]\n' >&2
+    return 1
+  fi
+  local ns=""
+  if [ "$1" = "-n" ] || [ "$1" = "--namespace" ]; then
+    if [ $# -lt 3 ]; then
+      printf 'Usage: kexec -n <namespace> <pod> [cmd...]\n' >&2
+      return 1
+    fi
+    ns="$2"
+    shift 2
+  fi
+  local pod="$1"
+  shift 1
+  if [ -z "$ns" ] && [ $# -ge 2 ] && [ "${1#-}" = "$1" ]; then
+    # Backward-compatible 3-arg form: kexec <namespace> <pod> [--] <cmd...>
+    ns="$pod"
+    pod="$1"
+    shift 1
+  fi
+  if [ "${1:-}" = "--" ]; then
+    shift 1
+  fi
+  if [ $# -eq 0 ]; then
+    if [ -n "$ns" ]; then
+      kubectl exec -it -n "$ns" "$pod" -- sh
+    else
+      kubectl exec -it "$pod" -- sh
+    fi
+  else
+    if [ -n "$ns" ]; then
+      kubectl exec -it -n "$ns" "$pod" -- "$@"
+    else
+      kubectl exec -it "$pod" -- "$@"
+    fi
+  fi
+}
+
+# Interactive tab-completion for kubectl and the `k` shortcut.
+case $- in
+  *i*)
+    if command -v kubectl >/dev/null 2>&1; then
+      if [ -n "${BASH_VERSION:-}" ]; then
+        if command -v complete >/dev/null 2>&1; then
+          if _labrig_kc="$(kubectl completion bash 2>/dev/null)" && [ -n "$_labrig_kc" ]; then
+            eval "$_labrig_kc" 2>/dev/null || true
+            if declare -F __start_kubectl >/dev/null 2>&1; then
+              complete -o default -F __start_kubectl k 2>/dev/null || true
+            fi
+          fi
+          unset _labrig_kc
+        fi
+      elif [ -n "${ZSH_VERSION:-}" ] && typeset -f compdef >/dev/null 2>&1; then
+        if _labrig_kc="$(kubectl completion zsh 2>/dev/null)" && [ -n "$_labrig_kc" ]; then
+          eval "$_labrig_kc" 2>/dev/null || true
+          compdef __start_kubectl k 2>/dev/null || true
+        fi
+        unset _labrig_kc
+      fi
+    fi
+    ;;
+esac
+"###
+
+/// `assets/aliases.ps1`
+pub const PWSH_ALIASES: str = r###"# labrig Kubernetes shortcuts for PowerShell 7+
+# Requires kubectl on PATH.
+
+Set-Alias -Name k -Value kubectl
+
+# Common resources
+function kgp   { kubectl get pods @args }
+function kgs   { kubectl get svc @args }
+function kgn   { kubectl get nodes @args }
+function kgi   { kubectl get ingress @args }
+function kgns  { kubectl get ns @args }
+
+# Describe
+function kdp   { kubectl describe pod @args }
+function kds   { kubectl describe svc @args }
+function kdi   { kubectl describe ingress @args }
+
+# Logs
+function kl    { kubectl logs @args }
+function klf   { kubectl logs -f @args }
+
+# Apply / Delete
+function kaf   { kubectl apply -f @args }
+function kdf   { kubectl delete -f @args }
+
+# Namespace helpers
+function kctx {
+    param([string]$Namespace)
+    if (-not $Namespace) {
+        Write-Error "Usage: kctx <namespace>"
+        return
+    }
+    kubectl config set-context --current --namespace=$Namespace
+}
+
+function kctxr {
+    kubectl config view --minify --output 'jsonpath={..namespace}'
+}
+
+# Tail logs from a pod in the current or specified namespace.
+# Usage:
+#   klogs <pod> [kubectl-flags...]
+#   klogs -n <namespace> <pod> [kubectl-flags...]
+#   klogs <namespace> <pod> [kubectl-flags...]
+function klogs {
+    if ($args.Count -lt 1) {
+        Write-Error "Usage: klogs [namespace] <pod> [kubectl-flags...]"
+        return
+    }
+    if ($args[0] -eq '-n' -or $args[0] -eq '--namespace') {
+        if ($args.Count -lt 3) {
+            Write-Error "Usage: klogs -n <namespace> <pod> [kubectl-flags...]"
+            return
+        }
+        $ns = $args[1]
+        $pod = $args[2]
+        if ($args.Count -gt 3) {
+            $extra = @($args[3..($args.Count - 1)])
+            kubectl logs -n $ns -f $pod @extra
+        } else {
+            kubectl logs -n $ns -f $pod
+        }
+        return
+    }
+    if ($args.Count -ge 2 -and -not ($args[1].ToString().StartsWith('-'))) {
+        $ns = $args[0]
+        $pod = $args[1]
+        if ($args.Count -gt 2) {
+            $extra = @($args[2..($args.Count - 1)])
+            kubectl logs -n $ns -f $pod @extra
+        } else {
+            kubectl logs -n $ns -f $pod
+        }
+        return
+    }
+    $pod = $args[0]
+    if ($args.Count -gt 1) {
+        $extra = @($args[1..($args.Count - 1)])
+        kubectl logs -f $pod @extra
+    } else {
+        kubectl logs -f $pod
+    }
+}
+
+# Exec into a pod with safe argument handling.
+# Usage:
+#   kexec <pod> [cmd...]
+#   kexec -n <namespace> <pod> [cmd...]
+function kexec {
+    if ($args.Count -lt 1) {
+        Write-Error "Usage: kexec [-n <namespace>] <pod> [cmd...]"
+        return
+    }
+    $ns = $null
+    $pod = $null
+    $rest = @()
+    if ($args[0] -eq '-n' -or $args[0] -eq '--namespace') {
+        if ($args.Count -lt 3) {
+            Write-Error "Usage: kexec -n <namespace> <pod> [cmd...]"
+            return
+        }
+        $ns = $args[1]
+        $pod = $args[2]
+        if ($args.Count -gt 3) {
+            $rest = @($args[3..($args.Count - 1)])
+        }
+    } else {
+        $pod = $args[0]
+        if ($args.Count -gt 1) {
+            $rest = @($args[1..($args.Count - 1)])
+        }
+    }
+    if ($rest.Count -ge 1 -and $rest[0] -eq '--') {
+        if ($rest.Count -gt 1) {
+            $rest = @($rest[1..($rest.Count - 1)])
+        } else {
+            $rest = @()
+        }
+    }
+    if ($rest.Count -eq 0) {
+        $rest = @('sh')
+    }
+    if ($ns) {
+        kubectl exec -it -n $ns $pod '--' @rest
+    } else {
+        kubectl exec -it $pod '--' @rest
+    }
+}
+"###
+
+/// `assets/check.sh`
+pub const CHECK: str = r###"set -eu
+if ! command -v base64 >/dev/null 2>&1; then
+  printf '[labrig] ERROR: base64 is required on the target playground to run labrig check.\n' >&2
+  exit 1
+fi
+norm_path() {
+  _p="$1"
+  while :; do
+    case "$_p" in
+      *//*) _p="${_p%%//*}/${_p#*//}" ;;
+      *) break ;;
+    esac
+  done
+  while [ "${#_p}" -gt 1 ]; do
+    case "$_p" in
+      */) _p="${_p%/}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$_p"
+}
+mise_data="$(norm_path "${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}")"
+data_shims="$(norm_path "$mise_data/shims")"
+default_mise="$(norm_path "$HOME/.local/share/mise")"
+default_shims="$(norm_path "$default_mise/shims")"
+custom_shims=""
+if [ -n "${MISE_SHIMS_DIR:-}" ]; then
+  custom_shims="$(norm_path "$MISE_SHIMS_DIR")"
+fi
+clean_path=""
+old_ifs="$IFS"
+IFS=':'
+set -f
+for _d in "$HOME/.local/bin" $PATH; do
+  [ -z "$_d" ] && continue
+  _nd="$(norm_path "$_d")"
+  case "$_nd" in
+    "$data_shims"|"$default_shims") continue ;;
+  esac
+  if [ -n "$custom_shims" ] && [ "$_nd" = "$custom_shims" ]; then
+    continue
+  fi
+  if [ -z "$clean_path" ]; then
+    clean_path="$_nd"
+  else
+    clean_path="$clean_path:$_nd"
+  fi
+done
+set +f
+IFS="$old_ifs"
+mise_bin="$(PATH="$clean_path" command -v mise 2>/dev/null || true)"
+case "$mise_bin" in
+  */*) [ -x "$mise_bin" ] || mise_bin="" ;;
+  *) mise_bin="" ;;
+esac
+printf 'META|mise|%s\n' "${mise_bin:-missing}"
+cfg_home="$(norm_path "${XDG_CONFIG_HOME:-$HOME/.config}")"
+mise_cfg="$(norm_path "${MISE_CONFIG_DIR:-$cfg_home/mise}")"
+conf_file="$mise_cfg/conf.d/labrig.toml"
+if [ -f "$conf_file" ]; then printf 'META|conf|present|%s\n' "$conf_file"; else printf 'META|conf|missing|%s\n' "$conf_file"; fi
+alias_file="$cfg_home/labrig/kube_aliases.sh"
+if [ -f "$alias_file" ]; then printf 'META|aliases|present|%s\n' "$alias_file"; else printf 'META|aliases|missing|%s\n' "$alias_file"; fi
+_specs="$(printf '%s' '@SPECS@' | base64 -d)" || exit 1
+printf '%s\n' "$_specs" | while IFS='|' read -r bin prof; do
+  [ -z "$bin" ] && continue
+  resolved="$(PATH="$clean_path" command -v "$bin" 2>/dev/null || true)"
+  case "$resolved" in
+    */*)
+      resolved="$(norm_path "$resolved")"
+      [ -x "$resolved" ] || resolved=""
+      ;;
+    *) resolved="" ;;
+  esac
+  if [ -z "$resolved" ] && [ -n "$mise_bin" ]; then
+    actual="$("$mise_bin" which "$bin" 2>/dev/null | head -n 1 || true)"
+    case "$actual" in
+      */*) actual="$(norm_path "$actual")" ;;
+      *) actual="" ;;
+    esac
+    case "$actual" in
+      "$data_shims"/*|"$default_shims"/*) actual="" ;;
+      */*)
+        if [ -n "$custom_shims" ]; then
+          case "$actual" in "$custom_shims"/*) actual="" ;; esac
+        fi
+        [ -n "$actual" ] && [ -x "$actual" ] || actual=""
+        ;;
+      *) actual="" ;;
+    esac
+    resolved="$actual"
+  fi
+  if [ -z "$resolved" ]; then
+    printf 'TOOL|%s|%s|missing|-|-\n' "$bin" "$prof"
+  else
+    case "$resolved" in
+      "$mise_data"/*|"$default_mise"/*) src=mise ;;
+      *) src=system ;;
+    esac
+    printf 'TOOL|%s|%s|installed|%s|%s\n' "$bin" "$prof" "$src" "$resolved"
+  fi
+done
+"###
+
+/// `assets/equip.sh`
+pub const EQUIP: str = r###"set -eu
+export LABRIG_ALLOW_UNSUPPORTED='@ALLOW@'
+if [ "${LABRIG_ALLOW_UNSUPPORTED:-0}" != "1" ]; then
+  if [ -f /etc/alpine-release ]; then
+    printf '[labrig] Unsupported distro detected: Alpine Linux (musl libc).\n' >&2
+    printf '[labrig] Prebuilt mise tool binaries target glibc Linux. Use apk inside Alpine or set LABRIG_ALLOW_UNSUPPORTED=1.\n' >&2
+    exit 2
+  fi
+  if [ -f /etc/NIXOS ]; then
+    printf '[labrig] Unsupported distro detected: NixOS.\n' >&2
+    printf '[labrig] Use nix-shell / nix profile on NixOS or set LABRIG_ALLOW_UNSUPPORTED=1.\n' >&2
+    exit 2
+  fi
+fi
+if ! command -v bash >/dev/null 2>&1; then
+  printf '[labrig] ERROR: bash is required on the target playground to run labrig bootstrap.\n' >&2
+  exit 1
+fi
+if ! command -v base64 >/dev/null 2>&1; then
+  printf '[labrig] ERROR: base64 is required on the target playground to run labrig bootstrap.\n' >&2
+  exit 1
+fi
+export LABRIG_FORCE='@FORCE@'
+export LABRIG_TOOL_SPECS_B64='@SPECS@'
+export LABRIG_ALIASES_B64='@ALIASES@'
+_labrig_boot="$(printf '%s' '@BOOTSTRAP@' | base64 -d)" || exit 1
+if [ -z "$_labrig_boot" ]; then
+  printf '[labrig] ERROR: decoded labrig bootstrap script is empty.\n' >&2
+  exit 1
+fi
+printf '%s\n' "$_labrig_boot" | bash -s
+"###

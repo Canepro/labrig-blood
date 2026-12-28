@@ -1,0 +1,23 @@
+namespace labrig.setup
+
+/// The files in tests/golden are what the Go version's `FormatPlan` printed for the same plans.
+/// Its Windows plan can't be compared by running it here.
+priv fn check_plan(file: str, scoop: bool, mise: bool, portable: Vec<Portable>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, labrig.fault.Fault } {
+    let plan = Plan {
+        config: "/h/.config/mise/conf.d/labrig.toml", tools_root: "/h/Tools", tools: labrig.profiles.resolve(["iac"])?,
+        has_mise: mise, has_scoop: scoop, portable: portable.clone(),
+    }
+    assert windows(plan) == std.sys.Fs.read_text("tests/golden/$file.txt")?
+}
+
+test "the Windows plan reads like the Go version's" {
+    provide { std.sys.SystemFs } {
+        check_plan("windows-scoop", true, false, [])?
+        check_plan("windows-scoop-mise", true, true, [])?
+        check_plan("windows-portable-mise", false, true, [])?
+        check_plan("windows-portable", false, false, [
+            Portable { name: "git", program: "/h/Tools/git/cmd/git.exe", dirs: ["/h/Tools/git/cmd"], is_gui: false },
+            Portable { name: "MobaXterm", program: "/h/Tools/MobaXterm/MobaXterm.exe", dirs: [], is_gui: true },
+        ])?
+    }
+}

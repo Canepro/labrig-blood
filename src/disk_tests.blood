@@ -1,0 +1,69 @@
+namespace labrig.disk
+
+/// Waiting takes no time.
+layer NoWait: labrig.pause.Pause {
+    fn wait(ms: u64) fails { labrig.fault.Fault } { }
+}
+
+/// Lets everyone read the file.
+priv fn share(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.set_file_mode(file, 0o644)?
+}
+
+priv fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 }
+
+test "a new config is private, and a second write keeps its tools and permissions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = labrig.gotext.join(tmp.path(), "a/mise/conf.d")
+        let path = labrig.gotext.join(dir, "labrig.toml")
+        write_config(path, labrig.profiles.resolve(["k8s"])?)?
+        assert mode_of(path)? == 0o600
+        share(path)?
+        write_config(path, labrig.profiles.resolve([])?)?
+        assert mode_of(path)? == 0o644
+        assert std.sys.Fs.read_text(path)?.contains("\"kubectl\" = \"latest\"\n")
+        // The temporary file is gone.
+        assert std.sys.Fs.list(dir)?.len() == 1
+    }
+}
+
+test "a second launch waits for the first and gives up after its patience" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test, NoWait } {
+        // Each look at the clock is a second later, so nothing really waits.
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = labrig.gotext.join(tmp.path(), "labrig/up.lock")
+        let first = SlotLock.take(path, 5000)?
+        match try SlotLock.take(path, 5000) {
+            .Ok(second) => {
+                second.release()
+                assert false
+            },
+            .Err(f) => { assert f.message.starts_with("another labrig launch is in progress") },
+        }
+        first.release()
+        SlotLock.take(path, 5000)?.release()
+    }
+}
+
+test "portable tools are found where they are unpacked" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        for file in ["git/cmd/git.exe", "git/mingw64/bin/x.dll", "git/usr/bin/env.exe", "MobaXterm/MobaXterm_Personal_25.exe", "pwsh/readme"] {
+            let path = labrig.gotext.join(root, file)
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+            std.sys.Fs.write(path, b"stub")?
+        }
+        assert portable_tools(root) == [
+            labrig.setup.Portable { name: "git", program: "$root/git/cmd/git.exe", dirs: ["$root/git/cmd", "$root/git/mingw64/bin", "$root/git/usr/bin"], is_gui: false },
+            labrig.setup.Portable { name: "MobaXterm", program: "$root/MobaXterm/MobaXterm_Personal_25.exe", dirs: [], is_gui: true },
+        ]
+    }
+}

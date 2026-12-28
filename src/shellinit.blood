@@ -1,0 +1,29 @@
+/// The aliases that `labrig init` prints for a shell to run. Pure.
+namespace labrig.shellinit
+
+/// Alias and command, with the widths that line the PowerShell functions up.
+priv const SHORTCUTS: [(str, str); 6] = [("lup", "up"), ("lequip", "equip"), ("lssh", "ssh"), ("lls", "ls"), ("ldown", "down"), ("lcat", "catalog")]
+
+pub fn render(shell: str, with_kube: bool) -> str fails { labrig.fault.Fault } {
+    let (out, kube) = match std.text.lower(labrig.gotext.trim(shell)) {
+        "bash" | "zsh" => (posix(), labrig.assets.BASH_ALIASES),
+        "pwsh" | "powershell" => (powershell(), labrig.assets.PWSH_ALIASES),
+        _ => fail labrig.fault.Fault { message: "unsupported shell ${labrig.gotext.quote(shell)} (supported: bash, zsh, pwsh)" },
+    }
+    if with_kube { out.push("\n${std.text.trim_end(kube)}\n") }
+    out
+}
+
+priv fn posix() -> str {
+    let out: str = "# labrig shell integration\n"
+    for (alias, command) in SHORTCUTS { out.push("alias $alias='labrig $command'\n") }
+    out
+}
+
+priv fn powershell() -> str {
+    let out: str = "# labrig PowerShell integration\n"
+    for (alias, command) in SHORTCUTS {
+        out.push("function $alias${std.text.repeat(" ", 6 - alias.len())} { & 'labrig' $command @args }\n")
+    }
+    out
+}

@@ -1,0 +1,277 @@
+/// Playground sessions as `labctl playground list -o json` reports them, and which one a name means.
+/// Pure: nothing here can reach labctl.
+namespace labrig.session
+
+@derive(Eq, Show)
+pub struct Session {
+    pub id: str
+    pub title: str = ""
+    /// The catalog slug, such as `k3s`.
+    pub playground: str = ""
+    pub page_url: str = ""
+    pub expires_in_ms: i64 = 0
+    /// The state of the newest event, upper case. Empty when there is none.
+    pub event: str = ""
+    /// The state of each machine, upper case.
+    pub machines: Vec<str> = []
+}
+
+// What a state means
+
+priv fn is_active_state(state: str) -> bool {
+    match state {
+        "CREATED" | "WARMING_UP" | "WARMED_UP" | "STARTING" | "INITIALIZING" | "RUNNING" => true,
+        _ => false,
+    }
+}
+
+priv fn is_ended_state(state: str) -> bool {
+    match state {
+        "STOPPED" | "TERMINATED" | "DESTROYED" | "DELETED" => true,
+        _ => false,
+    }
+}
+
+/// The newest event decides. Without one, the most alive machine does.
+pub fn Session.state(s: Session) -> str {
+    if !s.event.is_empty() { return s.event.clone() }
+    let odd = ""
+    let ended = ""
+    for machine in s.machines {
+        let state = if machine.is_empty() { "UNKNOWN" } else { machine.clone() }
+        if is_active_state(state) { return state }
+        if is_ended_state(state) {
+            if ended.is_empty() { ended = state }
+        } else if odd.is_empty() {
+            odd = state
+        }
+    }
+    if !odd.is_empty() { odd } else if !ended.is_empty() { ended } else { "UNKNOWN" }
+}
+
+pub fn Session.is_active(s: Session) -> bool { is_active_state(s.state()) }
+
+/// Whether the session is known to be over. Anything unclear counts as still there, so a new or
+/// passing state can't free a slot or confirm a removal.
+pub fn Session.is_ended(s: Session) -> bool {
+    if !s.event.is_empty() { return is_ended_state(s.event) }
+    !s.machines.is_empty() && s.machines.all({ m => is_ended_state(m) })
+}
+
+pub fn Session.name(s: Session) -> str {
+    if !labrig.gotext.trim(s.title).is_empty() { return s.title.clone() }
+    let short = labrig.gotext.head(s.id, 8)
+    if s.playground.is_empty() { short } else { "${s.playground} ($short)" }
+}
+
+pub fn Session.time_left(s: Session) -> str {
+    if s.expires_in_ms <= 0 { return "-" }
+    let minutes = s.expires_in_ms / 60_000
+    let (h, m) = (minutes / 60, minutes % 60)
+    if minutes == 0 { "<1m" } else if h == 0 { "${m}m" } else if m == 0 { "${h}h" } else { "${h}h${m}m" }
+}
+
+/// The protected prefix that the title starts with, as it was written.
+pub fn Session.protected_by(s: Session, prefixes: Vec<str>) -> Option<str> {
+    let title = std.text.lower(labrig.gotext.trim(s.title))
+    for p in prefixes {
+        let clean = std.text.lower(labrig.gotext.trim(p))
+        if !clean.is_empty() && title.starts_with(clean) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+// Choosing one
+
+priv fn stop(message: str) -> labrig.fault.Fault { labrig.fault.Fault { message: message.clone() } }
+
+pub fn live(sessions: Vec<Session>) -> Vec<Session> { sessions.filter({ s => !s.is_ended() }) }
+
+/// Refuses when every slot is taken. `slots` of 0 means no limit.
+pub fn check_capacity(sessions: Vec<Session>, slots: u64) fails { labrig.fault.Fault } {
+    let taken = live(sessions)
+    if slots == 0 || taken.len() < slots { return }
+    fail stop("playground slot limit reached (${taken.len()}/$slots active: ${names(taken)}); destroy a session or wait for a slot")
+}
+
+priv fn names(sessions: Vec<Session>) -> str { std.text.join([s.name() for s in sessions], ", ") }
+
+priv fn names_with_ids(sessions: Vec<Session>, letters: u64) -> str {
+    std.text.join(["${s.name()} [${labrig.gotext.head(s.id, letters)}]" for s in sessions], ", ")
+}
+
+/// The session to destroy. Only a whole id, a whole title or a title without its `lab-` counts, and
+/// two matches are refused, so a stale name can never reach another session.
+pub fn to_destroy(sessions: Vec<Session>, query: str) -> Session fails { labrig.fault.Fault } {
+    let q = labrig.gotext.trim(query)
+    if q.is_empty() { fail stop("session name or ID is required") }
+    let lowered = std.text.lower(q)
+    let found: Vec<Session> = []
+    for s in live(sessions) {
+        let title = std.text.lower(labrig.gotext.trim(s.title))
+        let is_match = std.text.lower(s.id) == lowered || title == lowered || title == "lab-$lowered"
+        if is_match && !found.any({ f => f.id == s.id }) { found.push(s.clone()) }
+    }
+    match found.len() {
+        0 => fail stop("no active playground matching ${labrig.gotext.quote(q)} (pass the exact name, full ID, or --id <prefix> from 'labrig ls')"),
+        1 => found[0].clone(),
+        _ => fail stop("ambiguous match ${labrig.gotext.quote(q)} (${names_with_ids(found, std.u64.MAX)}); pass --id <id>"),
+    }
+}
+
+/// The session to destroy by its id or the start of it. Titles never match.
+pub fn to_destroy_by_id(sessions: Vec<Session>, query: str) -> Session fails { labrig.fault.Fault } {
+    let q = labrig.gotext.trim(query)
+    if q.is_empty() { fail stop("session ID is required with --id") }
+    let lowered = std.text.lower(q)
+    let alive = live(sessions)
+    for s in alive {
+        if std.text.lower(s.id) == lowered { return s.clone() }
+    }
+    let found = alive.filter({ s => std.text.lower(s.id).starts_with(lowered) })
+    match found.len() {
+        0 => fail stop("no active playground with ID matching ${labrig.gotext.quote(q)} (run 'labrig ls' to see active sessions)"),
+        1 => found[0].clone(),
+        _ => fail stop("ambiguous ID prefix ${labrig.gotext.quote(q)} (${names_with_ids(found, 8)}); pass a longer ID"),
+    }
+}
+
+/// The session to connect to, equip or inspect. An empty query means the only active one that isn't
+/// protected. Otherwise a whole id wins, then a whole title, then the start of either.
+pub fn to_use(sessions: Vec<Session>, query: str, protected: Vec<str>) -> Session fails { labrig.fault.Fault } {
+    let q = labrig.gotext.trim(query)
+    if q.is_empty() { return the_only_one(sessions, protected)? }
+    let said = labrig.gotext.quote(q)
+    let lowered = std.text.lower(q)
+    for s in sessions {
+        if std.text.lower(s.id) == lowered { return s.clone() }
+    }
+    let titled = with_title(sessions, lowered)
+    if titled.len() == 1 { return titled[0].clone() }
+    if titled.len() > 1 { fail stop("ambiguous title $said matches ${titled.len()} sessions; use the playground ID") }
+    let prefixed = with_title(sessions, "lab-$lowered")
+    if prefixed.len() == 1 { return prefixed[0].clone() }
+    if prefixed.len() > 1 { fail stop("ambiguous name $said matches ${prefixed.len()} sessions; use the playground ID") }
+
+    let found = sessions.filter({ s => starts_like(s, lowered) })
+    match found.len() {
+        0 => fail stop("no playground matching $said (run 'labrig ls' to see active sessions)"),
+        1 => found[0].clone(),
+        _ => fail stop("ambiguous match $said (${names_with_ids(found, 8)}); pass a more specific name or ID"),
+    }
+}
+
+priv fn with_title(sessions: Vec<Session>, lowered: str) -> Vec<Session> {
+    sessions.filter({ s => std.text.lower(labrig.gotext.trim(s.title)) == lowered })
+}
+
+priv fn starts_like(s: Session, lowered: str) -> bool {
+    if std.text.lower(s.id).starts_with(lowered) { return true }
+    let title = std.text.lower(labrig.gotext.trim(s.title))
+    if title.is_empty() { return std.text.lower(labrig.gotext.trim(s.playground)).starts_with(lowered) }
+    title.starts_with(lowered) || title.starts_with("lab-$lowered")
+}
+
+priv fn the_only_one(sessions: Vec<Session>, protected: Vec<str>) -> Session fails { labrig.fault.Fault } {
+    let open = sessions.filter({ s => s.is_active() && s.protected_by(protected) is .None })
+    match open.len() {
+        0 => fail stop("no active unprotected playground found; pass an explicit name or ID"),
+        1 => open[0].clone(),
+        _ => fail stop("multiple active playgrounds (${names(open)}); specify a name or ID"),
+    }
+}
+
+// Reading labctl's JSON
+
+/// Reads a session list. `null` and `[]` are both no sessions. Anything unclear is refused, because
+/// a session left out of the list would look like a free slot or a finished removal.
+pub fn parse(text: str) -> Vec<Session> fails { labrig.fault.Fault } {
+    let trimmed = labrig.gotext.trim(text)
+    if trimmed.is_empty() { fail stop("empty output from labctl playground list -o json") }
+    let root = try { std.json.Value.parse(trimmed)? } catch {
+        std.json.Bad { .. } => fail stop("parse labctl JSON: invalid JSON"),
+    }
+    let out: Vec<Session> = []
+    match root {
+        .Null => (),
+        .List { items } => for i in 0..items.len() {
+            let item = items.get(i)
+            let at = "parse labctl JSON: session entry $i"
+            if item is .Null { fail stop("$at is null") }
+            let s = read_session(item, at)?
+            if labrig.gotext.trim(s.id).is_empty() { fail stop("$at is missing id") }
+            out.push(s)
+        },
+        _ => fail stop("parse labctl JSON: expected an array, got ${kind(root)}"),
+    }
+    out
+}
+
+priv fn read_session(v: std.json.Value, at: str) -> Session fails { labrig.fault.Fault } {
+    expect_object(v, at, "session")?
+    let status = field(v, "status")
+    expect_object(status, at, "status")?
+    let place = field(v, "playground")
+    expect_object(place, at, "playground")?
+    let events = list(status, "stateEvents", at)?
+    let machines: Vec<str> = []
+    for m in list(status, "machines", at)? { machines.push(state_of(m, at)?) }
+    let expires = field(v, "expiresIn")
+    let ms = if expires is .Null { 0i64 } else if expires.as_i64() is .Some(n) { n } else { fail stop("$at: expiresIn is not a whole number") }
+    Session {
+        id: string(v, "id", at)?,
+        title: string(v, "title", at)?,
+        playground: string(place, "name", at)?,
+        page_url: string(v, "pageUrl", at)?,
+        expires_in_ms: ms,
+        event: if events.is_empty() { "" } else { state_of(events[events.len() - 1], at)? },
+        machines,
+    }
+}
+
+priv fn state_of(v: std.json.Value, at: str) -> str fails { labrig.fault.Fault } {
+    expect_object(v, at, "state")?
+    std.text.upper(labrig.gotext.trim(string(v, "state", at)?))
+}
+
+/// The last member called `name` whatever its case, as Go matches them. A missing one is `Null`.
+priv fn field(v: std.json.Value, name: str) -> std.json.Value {
+    let found: std.json.Value = .Null
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if labrig.gotext.same_folded(keys.get(i), name) { found = values.get(i).clone() }
+        }
+    }
+    found
+}
+
+priv fn string(v: std.json.Value, name: str, at: str) -> str fails { labrig.fault.Fault } {
+    match field(v, name) {
+        .Null => "",
+        .Str { value } => value.clone(),
+        other => fail stop("$at: $name is not a string but ${kind(other)}"),
+    }
+}
+
+priv fn list(v: std.json.Value, name: str, at: str) -> Vec<std.json.Value> fails { labrig.fault.Fault } {
+    match field(v, name) {
+        .Null => [],
+        .List { items } => [items.get(i).clone() for i in 0..items.len()],
+        other => fail stop("$at: $name is not an array but ${kind(other)}"),
+    }
+}
+
+priv fn expect_object(v: std.json.Value, at: str, what: str) fails { labrig.fault.Fault } {
+    if !(v is .Null | .Object { .. }) { fail stop("$at: $what is not an object but ${kind(v)}") }
+}
+
+priv fn kind(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "a boolean",
+        .Number { .. } => "a number",
+        .Str { .. } => "a string",
+        .List { .. } => "an array",
+        .Object { .. } => "an object",
+    }
+}

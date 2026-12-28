@@ -1,0 +1,71 @@
+/// What `labrig setup` prints. Pure: `disk.blood` looks at the machine and writes the config.
+namespace labrig.setup
+
+/// A tool that mise doesn't cover on Windows.
+pub struct WindowsTool {
+    pub name: str
+    pub scoop: str
+    /// The places its program can be, below its own directory. One `*` stands for anything.
+    pub programs: str
+    /// More directories it needs on `PATH`.
+    pub more_dirs: str = ""
+    pub is_gui: bool = false
+}
+
+pub const WINDOWS_TOOLS: [WindowsTool; 4] = [
+    WindowsTool { name: "pwsh", scoop: "pwsh", programs: "pwsh.exe" },
+    WindowsTool { name: "git", scoop: "git", programs: "cmd/git.exe bin/git.exe mingw64/bin/git.exe", more_dirs: "mingw64/bin usr/bin" },
+    WindowsTool { name: "azure-cli", scoop: "azure-cli", programs: "bin/az.cmd az.cmd" },
+    WindowsTool { name: "MobaXterm", scoop: "extras/mobaxterm", programs: "MobaXterm.exe MobaXterm_Personal_*.exe", is_gui: true },
+]
+
+/// A portable tool found on disk.
+@derive(Eq, Show)
+pub struct Portable {
+    pub name: str
+    pub program: str
+    /// What it needs on `PATH`. Empty for a GUI program.
+    pub dirs: Vec<str>
+    pub is_gui: bool
+}
+
+pub struct Plan {
+    pub config: str
+    pub tools_root: str
+    pub tools: Vec<labrig.profiles.Tool>
+    pub has_mise: bool
+    pub has_scoop: bool
+    pub portable: Vec<Portable>
+}
+
+/// The plan on macOS and Linux.
+pub fn posix(p: Plan, os: str) -> str {
+    let out = "Local user-space setup ($os)\n  mise config: ${p.config}\n  mise found:  ${p.has_mise}\n  Tools:       ${p.tools.len()}\n\n"
+    if !p.has_mise { out.push("Install mise (no sudo): curl -fsSL https://mise.run | sh\n") }
+    out.push("Shell integration (~/.zshrc or ~/.bashrc):\n  eval \"$$(labrig init zsh)\"\n")
+    out
+}
+
+/// The plan on Windows.
+pub fn windows(p: Plan) -> str {
+    let out = "No-admin Windows setup plan\n  Tools root:  ${p.tools_root}\n  mise config: ${p.config}\n  mise found:  ${p.has_mise}\n  Scoop found: ${p.has_scoop}\n\n"
+    if !p.has_mise {
+        out.push("1. Install mise in user space (no admin):\n   irm https://mise.run/powershell | iex\n   # or: winget install jdx.mise --scope user\n\n")
+    }
+    let names = std.text.join(["${t.key}@${t.version}" for t in p.tools], ", ")
+    out.push("2. Shared CLI tools (${p.tools.len()} tools in ${p.config}):\n   $names\n   mise install\n\n")
+    if p.has_scoop {
+        let packages = std.text.join([t.scoop.clone() for t in WINDOWS_TOOLS], " ")
+        out.push("3. Windows-only extras via Scoop (no admin):\n   scoop bucket add extras\n   scoop install $packages\n\n")
+    } else {
+        out.push("3. Windows-only extras (Scoop not found; portable fallback under ~/Tools):\n")
+        if p.portable.is_empty() { out.push("   No portable binaries detected yet under Tools\\{pwsh,git,azure-cli,MobaXterm}.\n") }
+        for f in p.portable {
+            let note = if f.is_gui { "GUI app (PATH skipped)" } else { "PATH ready" }
+            out.push("   [ok] ${f.name}${std.text.repeat(" ", 10 - std.num.min(f.name.len(), 10))} ${f.program} ($note)\n")
+        }
+        out.push("   Tip: if corporate policy allows Scoop (https://scoop.sh), it installs and updates all four automatically.\n\n")
+    }
+    out.push("4. Enable labrig + kubectl aliases in your PowerShell $$PROFILE:\n   labrig init pwsh | Out-String | Invoke-Expression\n")
+    out
+}

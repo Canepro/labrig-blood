@@ -1,0 +1,38 @@
+namespace labrig.process
+
+/// The call for a shell script. `sh` stands in for labctl here, so the arguments say what it does.
+priv fn sh(script: str, streams: labrig.labctl.Streams) -> labrig.labctl.Answer needs { labrig.labctl.Labctl } fails { labrig.fault.Fault } {
+    labrig.labctl.Labctl.call(labrig.labctl.Call { args: ["-c", script.clone()], input: "fed", streams })?
+}
+
+priv fn shell_as_labctl() -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("LABRIG_LABCTL_BIN", "/bin/sh")])? }
+
+layer Told(told: bool): labrig.pause.Pause {
+    fn wait(ms: u64) fails { labrig.fault.Fault } {
+        if told { fail labrig.fault.Fault { message: "context canceled" } }
+    }
+}
+
+test "input, both outputs and the exit status come through" {
+    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(false), labrig.labctl.Labctl.Program } {
+        let quiet = sh("echo out; echo err >&2; exit 3", .Quiet)?
+        assert quiet.out == "out\n"
+        assert quiet.err == "err\n"
+        assert labrig.labctl.explain(quiet.exit) == "exit status 3"
+        assert sh("cat", .Probe)?.out == "fed"
+        assert labrig.labctl.explain(sh("kill -9 $$$$", .Quiet)?.exit) == "signal: killed"
+        // The errors of an install are kept and shown.
+        assert sh("cat >&2", .Install)?.err == "fed"
+        assert std.sys.Stdio.Capture.stderr_text()? == "fed"
+    }
+}
+
+test "a child is ended when labrig is told to stop" {
+    provide { std.sys.Env.Fixed(shell_as_labctl()?), std.sys.SystemFs, std.sys.SystemProcess, std.sys.Stdio.Capture, Told(true), labrig.labctl.Labctl.Program } {
+        for streams in [labrig.labctl.Streams.Quiet, labrig.labctl.Streams.Install] {
+            // Without the abort this would take a minute.
+            let ended = try sh("exec sleep 60", streams)
+            assert ended is .Err(f) && f.message == "signal: killed"
+        }
+    }
+}

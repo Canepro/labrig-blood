@@ -1,0 +1,38 @@
+namespace labrig.gotext
+
+test "quote writes what Go's %q writes" {
+    assert quote("a b") == "\"a b\""
+    assert quote("say \"hi\"\\\n\t\r") == r#""say \"hi\"\\\n\t\r""#
+    assert quote("\u{1}\u{7f}") == r#""\x01\x7f""#
+    assert quote("é日") == "\"é日\""
+    assert quote("a\u{a0}b") == r#""a\u00a0b""#
+}
+
+test "trim drops the spaces Go drops" {
+    assert trim(" \t\n x y \r\n") == "x y"
+    assert trim("\u{a0}\u{3000}é\u{2003}") == "é"
+    assert trim(" \n") == ""
+}
+
+test "natural reads what Atoi reads" {
+    assert natural("5") == .Some(5)
+    assert natural("+05") == .Some(5)
+    assert natural("-0") == .Some(0)
+    assert natural("9223372036854775807") == .Some(9223372036854775807)
+    for bad in ["", "-", "-1", "5x", "1_000", "9223372036854775808", "99999999999999999999"] { assert natural(bad) is .None }
+}
+
+test "table pads each column to its widest cell" {
+    assert table([["ID", "TITLE", "X"], ["1", "é日", "y"], ["22", "", "z"]]) == "ID  TITLE  X\n1   é日     y\n22         z\n"
+}
+
+test "a tab inside a cell adds a cell to that row only" {
+    assert table([["A", "B"], ["x\ty", "z"], ["long", "q"]]) == "A     B\nx     y  z\nlong  q\n"
+}
+
+test "join cleans like filepath.Join" {
+    assert join("/home/u/", ".config") == "/home/u/.config"
+    assert join("/a/../b//", "./c/") == "/b/c"
+    assert join("", "c") == "c"
+    assert join("rel", "../..") == ".."
+}

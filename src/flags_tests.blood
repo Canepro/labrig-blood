@@ -1,0 +1,58 @@
+namespace labrig.flags
+
+priv fn sample() -> Command {
+    Command {
+        name: "x",
+        flags: [
+            Flag { name: "user", usage: "who", default: "me" },
+            Flag { name: "u", usage: "shorthand", short_for: "user" },
+            Flag { name: "all", kind: .Switch, usage: "everything" },
+            Flag { name: "a", kind: .Switch, usage: "shorthand", short_for: "all" },
+            Flag { name: "keep", kind: .List, usage: "prefixes" },
+        ],
+    }
+}
+
+priv fn why(move r: Result<Parsed, Stop>) -> Option<Stop> {
+    match move r {
+        .Ok(_) => .None,
+        .Err(s) => .Some(s),
+    }
+}
+
+test "flags are read before and after the other arguments" {
+    let p = sample().parse_anywhere(["one", "-u", "root", "--all", "two", "--keep", "a, b", "-keep=c", "--", "-a"])?
+    assert p.args == ["one", "two", "-a"]
+    assert p.text("user") == "root"
+    assert p.is_on("all")
+    assert p.list("keep") == ["a", "b", "c"]
+    assert p.given("keep") == .Some("c")
+}
+
+test "a default counts until the flag is given, even as empty" {
+    let c = sample()
+    assert c.parse([])?.text("user") == "me"
+    assert c.parse([])?.given("user") is .None
+    assert c.parse(["--user="])?.text("user") == ""
+    assert !c.parse(["-a", "-all=false"])?.is_on("all")
+}
+
+test "strict parsing stops at the first argument that isn't a flag" {
+    let p = sample().parse(["-a", "one", "--user", "x"])?
+    assert p.args == ["one", "--user", "x"]
+    assert p.text("user") == "me"
+}
+
+test "a missing value is refused and never takes the session's name" {
+    let c = sample()
+    assert why(try c.parse_anywhere(["box", "--user"])) == .Some(.Early("flag needs an argument: --user"))
+    assert why(try c.parse(["--user"])) == .Some(.Mistake("flag needs an argument: -user"))
+    assert why(try c.parse_anywhere(["--no", "box"])) == .Some(.Mistake("flag provided but not defined: -no"))
+    assert why(try c.parse(["-a=maybe"])) == .Some(.Mistake("invalid boolean value \"maybe\" for -a: parse error"))
+    assert why(try c.parse(["---x"])) == .Some(.Mistake("bad flag syntax: ---x"))
+    assert why(try c.parse_anywhere(["box", "-h"])) == .Some(.Help)
+}
+
+test "help is laid out like Go's" {
+    assert sample().help() == "Usage of x:\n  -a\tshorthand\n  -all\n    \teverything\n  -keep value\n    \tprefixes\n  -u string\n    \tshorthand\n  -user string\n    \twho (default \"me\")\n"
+}

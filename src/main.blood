@@ -1,0 +1,13 @@
+/// The program entry. This is the one place where the real network boundary is plugged in.
+namespace labrig
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    try {
+        provide { labrig.pause.Pause.Signals, labrig.labctl.Labctl.Program } { labrig.cli.run(std.os.args()) }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("labrig: can't watch for signals: ${labrig.fault.reason(kind)}")
+            1
+        },
+    }
+}

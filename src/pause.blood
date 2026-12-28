@@ -1,0 +1,29 @@
+/// Waiting that Ctrl-C and `kill` can end. The process keeps those signals for itself while it runs,
+/// so it can stop labctl first and say what state it left behind.
+namespace labrig.pause
+
+pub service Pause {
+    /// Waits, and fails when labrig was told to stop.
+    fn wait(ms: u64) fails { labrig.fault.Fault };
+}
+
+pub layer Pause.Signals: Pause needs { std.sys.Signals } fails { std.sys.IoError } {
+    let watcher: std.sys.SignalWatcher = watch()?
+    defer unwatch(move watcher)
+
+    fn wait(ms: u64) fails { labrig.fault.Fault } {
+        let got = std.sys.Signals.wait(watcher, .Some(ms * 1_000_000)) ?? .None
+        if got is .Some(_) { fail labrig.fault.Fault { message: "context canceled" } }
+    }
+}
+
+// Steps of a layer have to be calls of plain functions; naming the service there doesn't compile.
+
+priv fn watch() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Signals.open([.Int, .Term])?
+}
+
+priv fn unwatch(move w: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    // The process is about to exit, and that gives the signals back too.
+    let _ = try std.sys.Signals.close(move w)
+}

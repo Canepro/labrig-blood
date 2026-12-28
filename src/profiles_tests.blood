@@ -1,0 +1,32 @@
+namespace labrig.profiles
+
+priv fn keys(tools: Vec<Tool>) -> str { std.text.join([t.key.clone() for t in tools], " ") }
+
+test "core always comes first, whatever the order asked for" {
+    assert keys(resolve([])?) == "jq yq ripgrep fd bat eza fzf zoxide github-cli starship"
+    assert keys(resolve(["iac", "k8s", "iac"])?).ends_with("starship kubectl helm k9s stern terraform opentofu")
+    assert resolve(["full"])? == resolve(["ops", "iac", "dev", "k8s"])?
+    assert resolve(["dev"])?.filter({ t => t.key == "node" }) == [Tool { key: "node", binary: "node", version: "lts", profile: "dev" }]
+    assert (try resolve(["nope"])) is .Err(_)
+}
+
+test "shorthands become catalog names and anything unsafe is refused" {
+    for (input, slug) in [("", "ubuntu-26-04"), (" Ubuntu24 ", "ubuntu-24-04"), ("k8s", "k3s"), ("py", "python"), ("My_box.1", "My_box.1")] {
+        assert playground(input)? == slug
+    }
+    for bad in ["-q", "a b", "a;b", "$$(x)", "../x", ".x", "é", std.text.repeat("a", 65)] { assert (try playground(bad)) is .Err(_) }
+}
+
+test "only Kubernetes playgrounds get k8s by themselves" {
+    for slug in ["k3s", "K0S", "k8s-omni", "k3s-bare"] { assert automatic(slug) == ["k8s"] }
+    for slug in ["docker", "k8sish", ""] { assert automatic(slug).is_empty() }
+}
+
+test "a second setup keeps the tools of the first and the user's own" {
+    let before = "# mine\n\"kubectl\" = \"1.30\"\n  \"jq\" = \"1.6\" # pinned\n\"broken\n\"kubectl\" = \"9\"\n"
+    let after = merge(before, resolve([])?)
+    assert after.contains("\"kubectl\" = \"1.30\"\n")
+    assert after.contains("\"jq\" = \"latest\"\n")
+    assert !after.contains("broken")
+    assert merge(after, resolve([])?) == after
+}

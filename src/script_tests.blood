@@ -1,0 +1,33 @@
+namespace labrig.script
+
+priv fn tools() -> Vec<labrig.profiles.Tool> {
+    [
+        labrig.profiles.Tool { key: "ripgrep", binary: "rg", version: "latest", profile: "core" },
+        labrig.profiles.Tool { key: "go", binary: "go", version: "latest", profile: "dev" },
+    ]
+}
+
+priv fn box() -> labrig.session.Session { labrig.session.Session { id: "6b1fef62a262bea8", title: "lab-x", playground: "docker" } }
+
+test "both scripts are filled in completely" {
+    for text in [equip(tools(), Mode { force: false, allow_unsupported: true }), check(tools())] {
+        for mark in ["@SPECS@", "@ALLOW@", "@FORCE@", "@ALIASES@", "@BOOTSTRAP@"] { assert !text.contains(mark) }
+    }
+    // The two switches must not trade places.
+    let forced = equip(tools(), Mode { force: true, allow_unsupported: false })
+    assert forced.contains("LABRIG_FORCE='1'") && forced.contains("LABRIG_ALLOW_UNSUPPORTED='0'")
+    assert forced.contains(std.enc.base64_str("ripgrep|rg|latest\ngo|go|latest\n", .Standard))
+    assert check(tools()).contains(std.enc.base64_str("rg|core\ngo|dev\n", .Standard))
+}
+
+test "the report counts what is installed" {
+    let raw = "META|mise|/m\nMETA|conf|present|/c\nnoise\nTOOL|go|dev|missing|-|-\r\nTOOL|rg|core|installed|system|/usr/bin/rg\n"
+    assert report(box(), tools(), raw)? == "Playground: lab-x (6b1fef62a2, docker)\nmise:       /m\nConfig:     /c (present)\n\nTOOL  PROFILE  STATUS     SOURCE  PATH\nrg    core     installed  system  /usr/bin/rg\ngo    dev      missing    -       -\n\nSummary: 1/2 tools installed (1 missing).\n"
+}
+
+test "an answer that is odd or incomplete is an error, never a missing tool" {
+    let fine: str = "TOOL|rg|core|missing|-|-\n"
+    for line in ["TOOL|rg|core|missing|-|-", "TOOL|go|core|missing|-|-", "TOOL|go|dev|gone|-|-", "TOOL|go|dev|installed|apt|/go", "TOOL|go|dev|installed|mise|-", "TOOL|go|dev|missing|-|/go", "TOOL|go|dev|missing", "TOOL|vi|dev|missing|-|-", "META|conf|x", ""] {
+        assert (try report(box(), tools(), "$fine$line")) is .Err(_)
+    }
+}

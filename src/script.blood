@@ -1,0 +1,103 @@
+/// The shell scripts sent to a playground, and the reading of what the check script answers. Pure.
+/// Everything a user or the environment chose travels as base64 on standard input, never as an
+/// argument of a remote command.
+namespace labrig.script
+
+priv fn encode(text: str) -> str { std.enc.base64_str(text, .Standard) }
+
+/// How the bootstrap script is to go about it.
+@derive(Copy)
+pub struct Mode {
+    /// Installs a tool even where the playground has one already.
+    pub force: bool,
+    /// Goes on where the distribution isn't a supported one.
+    pub allow_unsupported: bool,
+}
+
+/// Installs `tools` and the aliases with the bootstrap script.
+pub fn equip(tools: Vec<labrig.profiles.Tool>, mode: Mode) -> str {
+    labrig.assets.EQUIP
+        .replace("@ALLOW@", if mode.allow_unsupported { "1" } else { "0" })
+        .replace("@FORCE@", if mode.force { "1" } else { "0" })
+        .replace("@SPECS@", encode(labrig.profiles.specs(tools)))
+        .replace("@ALIASES@", encode(labrig.assets.BASH_ALIASES))
+        .replace("@BOOTSTRAP@", encode(labrig.assets.BOOTSTRAP))
+}
+
+/// What the bootstrap prints when it won't run on a distribution.
+pub const UNSUPPORTED: str = "[labrig] Unsupported distro detected:"
+
+/// Looks for `tools` without changing anything.
+pub fn check(tools: Vec<labrig.profiles.Tool>) -> str {
+    let wanted = ""
+    for t in tools { wanted.push("${t.binary}|${t.profile}\n") }
+    labrig.assets.CHECK.replace("@SPECS@", encode(wanted))
+}
+
+/// The report on `s` from what the check script printed. A missing, doubled or odd line is an error
+/// and never a tool reported as absent.
+pub fn report(s: labrig.session.Session, tools: Vec<labrig.profiles.Tool>, raw: str) -> str fails { labrig.fault.Fault } {
+    let facts: Map<str, Vec<str>> = Map.new()
+    let rows: Map<str, Vec<str>> = Map.new()
+    let installed: u64 = 0
+    for untrimmed in raw.split("\n") {
+        let line = labrig.gotext.trim(untrimmed)
+        let parts = line.split("|")
+        if line.starts_with("META|") {
+            let want: u64 = match parts[1] {
+                "mise" => 3,
+                "conf" | "aliases" => 4,
+                _ => std.num.max(parts.len(), 3),
+            }
+            if parts.len() != want { fail odd("malformed check metadata line", line) }
+            facts.insert(parts[1].clone(), parts)
+        } else if line.starts_with("TOOL|") {
+            if parts.len() != 6 { fail odd("malformed check tool line", line) }
+            if rows.contains(parts[1]) { fail odd("duplicate tool record in check output", parts[1]) }
+            if read_row(parts, tools, line)? { installed += 1 }
+            rows.insert(parts[1].clone(), parts)
+        }
+    }
+    let silent = tools.filter({ t => !rows.contains(t.binary) })
+    if !silent.is_empty() {
+        fail labrig.fault.Fault { message: "incomplete check output: missing results for ${std.text.join([t.binary.clone() for t in silent], ", ")}" }
+    }
+
+    let out = "Playground: ${s.name()} (${labrig.gotext.head(s.id, 10)}, ${s.playground})\n"
+    if facts.get_view("mise") is .Some(f) && !f[2].is_empty() { out.push("mise:       ${f[2]}\n") }
+    if facts.get_view("conf") is .Some(f) && !f[3].is_empty() { out.push("Config:     ${f[3]} (${f[2]})\n") }
+    if facts.get_view("aliases") is .Some(f) && !f[3].is_empty() { out.push("Aliases:    ${f[3]} (${f[2]})\n") }
+    let table: Vec<Vec<str>> = [["TOOL", "PROFILE", "STATUS", "SOURCE", "PATH"]]
+    for t in tools {
+        if rows.get_view(t.binary) is .Some(row) { table.push(row.slice(1, 6)) }
+    }
+    out.push("\n${labrig.gotext.table(table)}\nSummary: $installed/${tools.len()} tools installed")
+    let missing = tools.len() - installed
+    out.push(if missing == 0 { ".\n" } else { " ($missing missing).\n" })
+    out
+}
+
+/// Whether the row says the tool is installed. Refuses one that contradicts itself or the request.
+priv fn read_row(parts: Vec<str>, tools: Vec<labrig.profiles.Tool>, line: str) -> bool fails { labrig.fault.Fault } {
+    let (name, profile, status, source, path) = (parts[1].clone(), parts[2].clone(), parts[3].clone(), parts[4].clone(), parts[5].clone())
+    let .Some(at) = tools.find_index({ t => t.binary == name }) else { fail odd("unexpected tool in check output", name) }
+    if profile != tools[at].profile {
+        fail odd("mismatched profile for $name in check output: got ${labrig.gotext.quote(profile)}, want", tools[at].profile)
+    }
+    match status {
+        "installed" => {
+            if (source != "system" && source != "mise") || path.is_empty() || path == "-" { fail odd("invalid installed tool record for $name", line) }
+            true
+        },
+        "missing" => {
+            if source != "-" || path != "-" { fail odd("invalid missing tool record for $name", line) }
+            false
+        },
+        _ => fail odd("invalid check status for $name", status),
+    }
+}
+
+priv fn odd(what: str, found: str) -> labrig.fault.Fault {
+    let gap = if what.ends_with("want") { " " } else { ": " }
+    labrig.fault.Fault { message: "$what$gap${labrig.gotext.quote(found)}" }
+}

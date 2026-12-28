@@ -1,0 +1,21 @@
+No-admin Windows setup plan
+  Tools root:  /h/Tools
+  mise config: /h/.config/mise/conf.d/labrig.toml
+  mise found:  false
+  Scoop found: false
+
+1. Install mise in user space (no admin):
+   irm https://mise.run/powershell | iex
+   # or: winget install jdx.mise --scope user
+
+2. Shared CLI tools (12 tools in /h/.config/mise/conf.d/labrig.toml):
+   jq@latest, yq@latest, ripgrep@latest, fd@latest, bat@latest, eza@latest, fzf@latest, zoxide@latest, github-cli@latest, starship@latest, terraform@latest, opentofu@latest
+   mise install
+
+3. Windows-only extras (Scoop not found; portable fallback under ~/Tools):
+   [ok] git        /h/Tools/git/cmd/git.exe (PATH ready)
+   [ok] MobaXterm  /h/Tools/MobaXterm/MobaXterm.exe (GUI app (PATH skipped))
+   Tip: if corporate policy allows Scoop (https://scoop.sh), it installs and updates all four automatically.
+
+4. Enable labrig + kubectl aliases in your PowerShell $PROFILE:
+   labrig init pwsh | Out-String | Invoke-Expression

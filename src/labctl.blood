@@ -1,0 +1,153 @@
+/// Everything labrig asks of labctl, which is everything it does on the network. The functions here
+/// build argument lists and read answers; starting the program is behind the `Labctl` service, so a
+/// function that doesn't name `Labctl` in its `needs` can't reach iximiuz.
+namespace labrig.labctl
+
+/// Where the child's streams go.
+@derive(Copy, Eq, Show)
+pub enum Streams {
+    /// Nothing to read; both outputs are kept.
+    Quiet
+    /// The user's own terminal.
+    Terminal
+    /// `input` on standard input. Output is kept and errors go to the user.
+    Probe
+    /// `input` on standard input. Output goes to the user, and errors go there and are kept.
+    Install
+}
+
+@derive(Show)
+pub struct Call {
+    pub args: Vec<str>
+    pub input: str = ""
+    pub streams: Streams = .Quiet
+}
+
+/// How a finished call ended and what was kept of its output.
+@derive(Show)
+pub struct Answer {
+    pub exit: std.sys.Exit
+    pub out: str = ""
+    pub err: str = ""
+}
+
+/// The boundary to iximiuz Labs. `Labctl.Program` in `process.blood` is the only layer that ships.
+pub service Labctl {
+    /// Runs labctl to its end. Fails when it can't start or labrig was told to stop.
+    fn call(c: Call) -> Answer fails { labrig.fault.Fault };
+}
+
+priv fn stop(message: str) -> labrig.fault.Fault { labrig.fault.Fault { message: message.clone() } }
+
+/// The way Go words an exit that isn't a success.
+pub fn explain(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit status $code",
+        .Signal { number: 1 } => "signal: hangup",
+        .Signal { number: 2 } => "signal: interrupt",
+        .Signal { number: 9 } => "signal: killed",
+        .Signal { number: 13 } => "signal: broken pipe",
+        .Signal { number: 15 } => "signal: terminated",
+        .Signal { number } => "signal: signal $number",
+        .Unknown => "unknown exit status",
+    }
+}
+
+priv fn ok(exit: std.sys.Exit) -> bool { exit is .Code { code: 0 } }
+
+/// Runs a quiet call and returns its output. `what` names it in the error.
+priv fn ask(args: Vec<str>, what: str) -> str needs { Labctl } fails { labrig.fault.Fault } {
+    let a = try { Labctl.call(Call { args: args.clone() })? } catch {
+        labrig.fault.Fault { message } => fail stop(if message.starts_with("labctl binary") { message.clone() } else { "labctl $what failed: $message ()" }),
+    }
+    if !ok(a.exit) { fail stop("labctl $what failed: ${explain(a.exit)} (${labrig.gotext.trim(a.err)})") }
+    a.out
+}
+
+pub fn sessions(with_ended: bool) -> Vec<labrig.session.Session> needs { Labctl } fails { labrig.fault.Fault } {
+    let args: Vec<str> = ["playground", "list", "-o", "json"]
+    if with_ended { args.push("-a") }
+    labrig.session.parse(ask(args, "playground list")?)?
+}
+
+/// Starts a playground and returns its id.
+pub fn start(playground: str, title: str) -> str needs { Labctl } fails { labrig.fault.Fault } {
+    let out = ask(["playground", "start", "-q", "--title", title.clone(), playground.clone()], "playground start ${labrig.gotext.quote(playground)}")?
+    // The id is the last line that isn't empty; warnings may come before it.
+    let id = ""
+    for line in out.split("\n") {
+        let clean = labrig.gotext.trim(line)
+        if !clean.is_empty() { id = clean }
+    }
+    if id.is_empty() { fail stop("labctl playground start returned an empty playground ID") }
+    id
+}
+
+pub fn destroy(id: str) needs { Labctl } fails { labrig.fault.Fault } {
+    let _ = ask(["playground", "destroy", "-q", id.clone()], "playground destroy ${labrig.gotext.quote(id)}")?
+}
+
+/// Opens a playground in the browser and returns its address.
+pub fn open(id: str) -> str needs { Labctl } fails { labrig.fault.Fault } {
+    labrig.gotext.trim(ask(["playground", "open", id.clone()], "playground open")?)
+}
+
+pub fn catalog(filter: str) -> Vec<str> needs { Labctl } fails { labrig.fault.Fault } {
+    let args: Vec<str> = ["playground", "catalog", "-q"]
+    if !labrig.gotext.trim(filter).is_empty() {
+        args.push("-f")
+        args.push(filter.clone())
+    }
+    let names: Vec<str> = []
+    for line in ask(args, "playground catalog")?.split("\n") {
+        let name = labrig.gotext.trim(line)
+        if !name.is_empty() && !std.text.lower(name).starts_with("available playgrounds") { names.push(name) }
+    }
+    names
+}
+
+/// A machine and a user inside a playground. Empty means labctl's default.
+pub struct Place {
+    pub id: str
+    pub machine: str = ""
+    pub user: str = ""
+}
+
+/// The arguments up to the remote command. `--forward-agent` is never among them.
+priv fn ssh_args(p: Place) -> Vec<str> {
+    let args: Vec<str> = ["ssh"]
+    if !labrig.gotext.trim(p.machine).is_empty() {
+        args.push("--machine")
+        args.push(p.machine.clone())
+    }
+    if !labrig.gotext.trim(p.user).is_empty() {
+        args.push("--user")
+        args.push(p.user.clone())
+    }
+    args.push(p.id.clone())
+    args
+}
+
+/// Runs a script in a playground. It goes in on standard input, so none of it shows in an argument.
+pub fn run_script(p: Place, script: str, streams: Streams) -> Answer needs { Labctl } fails { labrig.fault.Fault } {
+    let args = ssh_args(p)
+    for a in ["--", "sh", "-s"] { args.push(a.clone()) }
+    Labctl.call(Call { args, input: script.clone(), streams })?
+}
+
+/// Hands the terminal to a shell in a playground.
+pub fn shell(p: Place) needs { Labctl } fails { labrig.fault.Fault } { attach(ssh_args(p))? }
+
+pub fn open_ide(ide: str, p: Place) needs { Labctl } fails { labrig.fault.Fault } {
+    let args: Vec<str> = ["ide", ide.clone(), p.id.clone()]
+    if !labrig.gotext.trim(p.machine).is_empty() {
+        args.push("--machine")
+        args.push(p.machine.clone())
+    }
+    attach(args)?
+}
+
+priv fn attach(args: Vec<str>) needs { Labctl } fails { labrig.fault.Fault } {
+    let a = Labctl.call(Call { args: args.clone(), streams: .Terminal })?
+    if !ok(a.exit) { fail stop(explain(a.exit)) }
+}

@@ -1,0 +1,80 @@
+/// Starts labctl. This is the only file that runs a program, and labctl is the only one it runs.
+namespace labrig.process
+
+/// How long labctl may run between two looks at whether labrig was told to stop.
+priv const LOOK_MS: u64 = 50
+
+pub layer labrig.labctl.Labctl.Program: labrig.labctl.Labctl needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, labrig.pause.Pause } {
+    fn call(c: labrig.labctl.Call) -> labrig.labctl.Answer fails { labrig.fault.Fault } { run(find()?, c)? }
+}
+
+/// The program to start: `LABRIG_LABCTL_BIN`, or labctl from `PATH`.
+priv fn find() -> str needs { std.sys.Env, std.sys.Fs } fails { labrig.fault.Fault } {
+    let named = std.sys.Env.var("LABRIG_LABCTL_BIN") ?? ""
+    let program = if labrig.gotext.trim(named).is_empty() { "labctl" } else { named }
+    let .Some(path) = std.sys.which(program, .AllowScripts) else {
+        fail labrig.fault.Fault { message: "labctl binary ${labrig.gotext.quote(program)} not found on PATH: install from https://labs.iximiuz.com/cli" }
+    }
+    path
+}
+
+priv fn options(s: labrig.labctl.Streams) -> std.sys.SpawnOptions {
+    let (stdin, stdout, stderr): (std.sys.StdinMode, std.sys.Stream, std.sys.Stream) = match s {
+        .Quiet => (.Null, .Capture, .Capture),
+        .Terminal => (.Inherit, .Inherit, .Inherit),
+        .Probe => (.Pipe, .Capture, .Inherit),
+        .Install => (.Pipe, .Inherit, .Capture),
+    }
+    std.sys.SpawnOptions { stdin, stdout, stderr, own_group: false, reset_sigpipe: true }
+}
+
+priv fn run(program: str, c: labrig.labctl.Call) -> labrig.labctl.Answer needs { std.sys.Process, std.sys.Stdio, labrig.pause.Pause } fails { labrig.fault.Fault } {
+    let command = std.sys.command(program)
+    for a in c.args { std.sys.arg(mut command, a) }
+    let child = try { std.sys.spawn_io(command, options(c.streams))? } catch {
+        std.sys.IoError { kind, .. } => fail labrig.fault.Fault { message: "fork/exec $program: ${labrig.fault.reason(kind)}" },
+    }
+    // A child that stops reading early says why with its exit status, so a broken pipe here is no
+    // news of its own.
+    let _ = try child.write_all(c.input)
+    child.close_stdin()
+
+    let (heard, told) = if c.streams == .Install { relay(mut child) } else { ("", false) }
+    if told || !finishes(mut child) {
+        child.abort()
+        fail labrig.fault.Fault { message: "signal: killed" }
+    }
+    let done = child.close() catch { std.sys.IoError { kind, .. } => fail labrig.fault.Fault { message: labrig.fault.reason(kind) } }
+    labrig.labctl.Answer { exit: done.status, out: done.stdout, err: if c.streams == .Install { heard } else { done.stderr } }
+}
+
+/// Waits for the child to end. False when labrig was told to stop first.
+priv fn finishes(mut child: std.sys.IoChild) -> bool needs { labrig.pause.Pause } {
+    loop {
+        // A wait that fails ends here too, and closing the child then reports why.
+        let ended = child.wait_within(LOOK_MS * 1_000_000) catch { std.sys.IoError { .. } => return true }
+        if ended is .Some(_) { return true }
+        if told_to_stop() { return false }
+    }
+}
+
+priv fn told_to_stop() -> bool needs { labrig.pause.Pause } { (try labrig.pause.Pause.wait(0)) is .Err(_) }
+
+/// Passes the child's errors on as they come and keeps a copy, until it closes them or labrig is told
+/// to stop, which it reports too.
+priv fn relay(mut child: std.sys.IoChild) -> (str, bool) needs { std.sys.Stdio, labrig.pause.Pause } {
+    let all = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = child.read_stderr_within(mut chunk, LOOK_MS * 1_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => if told_to_stop() { return (std.text.from_utf8_lossy(all), true) } else { continue },
+            std.sys.IoError { .. } => break,
+        }
+        if n == 0 { break }
+        all.push_bytes(chunk)
+        // The child must not stall because nobody reads labrig's own errors.
+        let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe(chunk)
+    }
+    (std.text.from_utf8_lossy(all), false)
+}

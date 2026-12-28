@@ -1,0 +1,183 @@
+/// Go's `flag` package, as far as labrig's behaviour depends on it: which spellings are accepted,
+/// what a mistake prints, and the layout of the help. Pure. `pkg/cli` parses GNU-style options and
+/// lays its help out differently, so it can't stand in for this.
+namespace labrig.flags
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Switch
+    Text
+    /// A comma-separated list that adds up when the flag is repeated.
+    List
+}
+
+pub struct Flag {
+    pub name: str
+    pub kind: Kind = .Text
+    pub usage: str
+    pub default: str = ""
+    /// The flag this is a shorthand for.
+    pub short_for: str = ""
+}
+
+pub struct Command {
+    pub name: str
+    /// The help above the flags. Empty means Go's own `Usage of NAME:`.
+    pub about: str = ""
+    pub flags: Vec<Flag>
+}
+
+pub struct Parsed {
+    /// The arguments that aren't flags.
+    pub args: Vec<str> = []
+    priv values: Map<str, str> = Map.new()
+    priv lists: Map<str, Vec<str>> = Map.new()
+    priv given: Map<str, str> = Map.new()
+}
+
+/// Why parsing stopped.
+@derive(Eq, Show)
+pub enum Stop {
+    /// `-h`: show the help and succeed.
+    Help
+    /// A mistake Go reports together with the help.
+    Mistake { message: str }
+    /// A mistake labrig finds before Go's parser runs, reported on its own.
+    Early { message: str }
+}
+
+pub fn Parsed.text(p: Parsed, name: str) -> str { p.values.lookup(name) ?? "" }
+pub fn Parsed.is_on(p: Parsed, name: str) -> bool { p.text(name) == "true" }
+pub fn Parsed.list(p: Parsed, name: str) -> Vec<str> { p.lists.lookup(name) ?? [] }
+/// The value if the flag was given, even an empty one.
+pub fn Parsed.given(p: Parsed, name: str) -> Option<str> { p.given.lookup(name) }
+
+priv fn Command.find(c: Command, name: str) -> Option<Flag> {
+    for f in c.flags {
+        if f.name == name { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Parses `args` strictly in order: the first one that isn't a flag ends the flags.
+pub fn Command.parse(c: Command, args: Vec<str>) -> Parsed fails { Stop } {
+    let p = Parsed {}
+    for f in c.flags {
+        if !f.default.is_empty() { p.values.insert(f.name.clone(), f.default.clone()) }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg.len() < 2 || !arg.starts_with("-") { break }
+        i += 1
+        if arg == "--" { break }
+        let body = if arg.starts_with("--") { arg[2..].clone() } else { arg[1..].clone() }
+        if body.is_empty() || body.starts_with("-") || body.starts_with("=") { fail .Mistake("bad flag syntax: $arg") }
+        let (name, inline) = split_value(body)
+        let .Some(flag) = c.find(name) else {
+            if name == "help" || name == "h" { fail .Help }
+            fail .Mistake("flag provided but not defined: -$name")
+        }
+        let value = if inline is .Some(v) {
+            v
+        } else if flag.kind == .Switch {
+            "true"
+        } else if i < args.len() {
+            i += 1
+            args[i - 1].clone()
+        } else {
+            fail .Mistake("flag needs an argument: -$name")
+        }
+        let target = if flag.short_for.is_empty() { name.clone() } else { flag.short_for.clone() }
+        match flag.kind {
+            .Text => p.values.insert(target, value.clone()),
+            .Switch => {
+                let .Some(on) = switch_value(value) else {
+                    fail .Mistake("invalid boolean value ${labrig.gotext.quote(value)} for -$name: parse error")
+                }
+                p.values.insert(target, "$on")
+            },
+            .List => {
+                let all = p.lists.lookup(target) ?? []
+                all.append_move(labrig.profiles.split_list(value))
+                p.lists.insert(target, all)
+            },
+        }
+        p.given.insert(name, value)
+    }
+    p.args = args.slice(i, args.len())
+    p
+}
+
+/// Parses `args` with flags allowed after the other arguments. A flag at the end without its value
+/// is refused here, before it could swallow a session name.
+pub fn Command.parse_anywhere(c: Command, args: Vec<str>) -> Parsed fails { Stop } {
+    let flags: Vec<str> = []
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" {
+            while i < args.len() {
+                rest.push(args[i].clone())
+                i += 1
+            }
+            break
+        }
+        if !arg.starts_with("-") || arg == "-" {
+            rest.push(arg)
+            continue
+        }
+        let body: str = if arg.starts_with("--") { arg[2..].clone() } else { arg[1..].clone() }
+        let (name, inline) = split_value(body)
+        if name.is_empty() || body.starts_with("-") { fail .Early("bad flag syntax: $arg") }
+        flags.push(arg.clone())
+        if inline is .None && c.find(name) is .Some(f) && f.kind != .Switch {
+            if i >= args.len() { fail .Early("flag needs an argument: $arg") }
+            flags.push(args[i].clone())
+            i += 1
+        }
+    }
+    if !rest.is_empty() {
+        flags.push("--")
+        flags.append_move(rest)
+    }
+    c.parse(flags)?
+}
+
+priv fn split_value(body: str) -> (str, Option<str>) {
+    match (try body.split_once("=")).ok() {
+        .Some(pair) => (pair.before.clone(), .Some(pair.after.clone())),
+        .None => (body.clone(), .None),
+    }
+}
+
+priv fn switch_value(text: str) -> Option<bool> {
+    match text {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => .Some(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => .Some(false),
+        _ => .None,
+    }
+}
+
+/// The help, with the flags in alphabetical order.
+pub fn Command.help(c: Command) -> str {
+    let out = if c.about.is_empty() { "Usage of ${c.name}:\n" } else { "${c.about}\n\nFlags:\n" }
+    let sorted = c.flags.clone()
+    sorted.sort_by({ a, b => std.text.cmp(a.name, b.name) })
+    for f in sorted {
+        out.push("  -${f.name}")
+        match f.kind {
+            .Text => out.push(" string"),
+            .List => out.push(" value"),
+            .Switch => (),
+        }
+        // A one-letter switch leaves room for its text on the same line.
+        out.push(if f.kind == .Switch && f.name.len() == 1 { "\t" } else { "\n    \t" })
+        out.push(f.usage)
+        if !f.default.is_empty() { out.push(" (default ${labrig.gotext.quote(f.default)})") }
+        out.push("\n")
+    }
+    out
+}

@@ -1,0 +1,16 @@
+No-admin Windows setup plan
+  Tools root:  /h/Tools
+  mise config: /h/.config/mise/conf.d/labrig.toml
+  mise found:  true
+  Scoop found: false
+
+2. Shared CLI tools (12 tools in /h/.config/mise/conf.d/labrig.toml):
+   jq@latest, yq@latest, ripgrep@latest, fd@latest, bat@latest, eza@latest, fzf@latest, zoxide@latest, github-cli@latest, starship@latest, terraform@latest, opentofu@latest
+   mise install
+
+3. Windows-only extras (Scoop not found; portable fallback under ~/Tools):
+   No portable binaries detected yet under Tools\{pwsh,git,azure-cli,MobaXterm}.
+   Tip: if corporate policy allows Scoop (https://scoop.sh), it installs and updates all four automatically.
+
+4. Enable labrig + kubectl aliases in your PowerShell $PROFILE:
+   labrig init pwsh | Out-String | Invoke-Expression
