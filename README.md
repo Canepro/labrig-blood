@@ -6,7 +6,8 @@ tool. The Go version is the one to use.
 
 labrig starts and equips [iximiuz Labs](https://labs.iximiuz.com/) playgrounds through `labctl`, and
 sets up a workstation without admin rights. This copy has the same commands, flags and lock file.
-If a pipe closes early, Blood can still ask `labctl` to start a playground after Go would have stopped.
+If the shell ignores `SIGPIPE` and the reader closes the pipe, Blood can still ask `labctl` to start
+a playground after Go would have stopped.
 Both programs are called `labrig`, so keep this copy off your `PATH`.
 
 - [How the two compare](docs/comparison.md): size, build time, run time, and what matches

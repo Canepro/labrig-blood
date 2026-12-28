@@ -49,7 +49,8 @@ Go builds labrig for Linux and macOS on both architectures and for Windows from 
 host, Blood built only for the host itself. Linux x86-64 needs that system's C library files, Windows
 needs Microsoft's, and for macOS the build picked a linker that can't make macOS programs. On
 GitHub Actions (`ubuntu-24.04`, x86-64), Blood built and passed all 40 unit tests. The first run
-exposed a difference when a pipe closes. The original arm64 run inherited a shell setting that hid it.
+exposed a difference when a pipe closes. The original arm64 run didn't show it. Both results
+can be reproduced on the same Linux machine by changing the signal setting before each launch.
 
 ## Does it behave the same?
 
@@ -66,21 +67,21 @@ behind with their permissions.
 | `up`, `equip`, `check`, `ssh`, `ls`, `down`, `catalog` | Match with normal output and valid input |
 | Slot limit, protected names, the launch lock, bad numbers | Match |
 | Ctrl-C and `kill` while labctl runs, writes to a full device | Match |
-| Closed output pipe | 8 matches with `SIGPIPE` ignored, 8 differences with the default signal setting |
+| Closed output pipe | 8 matches with default `SIGPIPE`, 8 differences when the parent ignores it |
 | `ls` when labctl prints a malformed list | 11 cases differ in wording only |
 | `setup` on Windows, the printed plan | Matches text printed by Go. No Windows build was run |
 | `setup --apply` on Windows, changing the User `PATH` | Not ported |
 | Version, commit and date stamped into a release | Not ported. Both print `dev` when built from source |
 
-The comparison sets `SIGPIPE` explicitly for each closed pipe. When the reader has gone away,
-the default signal stops Go on its first write. The shell reports exit code 141. Blood keeps running.
+The comparison sets `SIGPIPE` explicitly for each closed pipe. With the default setting, both
+programs stop on their first write after the reader has gone away. The shell reports exit code 141.
+When the parent ignores `SIGPIPE`, Go still stops. Blood keeps running.
 `init bash`, `mise-config` and `ls --json` report a broken pipe and exit 1.
 `ls`, `version`, `help`, `setup` and `up` exit 0.
 
 That matters for `up docker -n x --no-equip --no-connect`. Go stops as it prints the starting
-message. Blood asks the stand-in to start `lab-x` once. The test checks the exact arguments and
-fails if either program changes what it does. When both inherit an ignored signal, both request
-the start. No real playground is involved.
+message. Blood asks the stand-in to start `lab-x` once if the parent ignores `SIGPIPE`.
+The test checks the exact arguments and fails on an extra call. No real playground is involved.
 
 In the 11 malformed-list cases both programs start with `parse labctl JSON:` and end with exit code 1. The
 comparison checks that nothing else differs. After that start Go quotes its JSON library, which names

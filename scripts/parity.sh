@@ -165,28 +165,37 @@ run_one() { # BINARY OUTDIR ARGS...
     env -i "${vars[@]}" "$binary" "$@" >"$out/stdout" 2>"$out/stderr" </dev/null || code=$?
   fi
   echo "$code" >"$out/exit"
-  cp "$work/live/stub/calls" "$work/live/stub/stdin" "$out/" 2>/dev/null || true
+  local trace
+  for trace in calls stdin; do
+    if [ -e "$work/live/stub/$trace" ]; then cp "$work/live/stub/$trace" "$out/"; fi
+  done
   (cd "$work/live/home" && find . -printf '%P %y %m\n' | sort) >"$out/files"
   (cd "$work/live/home" && find . -type f -readable | sort | while read -r f; do echo "== $f"; cat "$f"; done) >"$out/contents"
   chmod -R u+w "$work/live"
   rm -rf "${work:?}/live"
 }
 
-# With default SIGPIPE, Go stops at the first write. Blood handles the write error itself.
-expected_sigpipe() {
+# Go stops on the first write in both modes. Blood respects the parent's choice to ignore SIGPIPE.
+expected_closed_pipe() {
   local ref=$work/go port=$work/blood
-  cmp -s "$ref/exit" <(echo 141) && [ ! -s "$ref/stderr" ] || return 1
+  cmp -s "$ref/exit" <(echo 141) || return 1
+  [ ! -s "$ref/stderr" ] || return 1
+  if [ "$1" = up ] && [ -e "$ref/calls" ]; then return 1; fi
+  # The ordinary comparison already checks every file in the default case.
+  if [ "$output" = default ]; then return 0; fi
   case "$*" in
     "init bash" | mise-config | "ls --json")
-      cmp -s "$port/exit" <(echo 1) && cmp -s "$port/stderr" <(echo 'labrig: write /dev/stdout: broken pipe') || return 1 ;;
+      cmp -s "$port/exit" <(echo 1) || return 1
+      cmp -s "$port/stderr" <(echo 'labrig: write /dev/stdout: broken pipe') || return 1 ;;
     ls | version | help | setup | "up docker -n x --no-equip --no-connect")
-      cmp -s "$port/exit" <(echo 0) && [ ! -s "$port/stderr" ] || return 1 ;;
+      cmp -s "$port/exit" <(echo 0) || return 1
+      [ ! -s "$port/stderr" ] || return 1 ;;
     *) return 1 ;;
   esac
   # Only Blood gets past the "Starting" message. Check the whole call, including its arguments.
   local exclusions=(-x exit -x stderr)
   if [ "$1" = up ]; then
-    [ ! -e "$ref/calls" ] && cmp -s "$port/calls" <(echo '<playground><start><-q><--title><lab-x><docker>') || return 1
+    cmp -s "$port/calls" <(echo '<playground><start><-q><--title><lab-x><docker>') || return 1
     exclusions+=(-x calls)
   fi
   diff -rq "${exclusions[@]}" "$ref" "$port" >/dev/null
@@ -208,7 +217,13 @@ compare() { # EXPECT NAME ARGS...
     run_one "$blood" "$work/blood" "$@"
     local result=same
     diff -r "$work/go" "$work/blood" >"$work/diff" || result=different
-    if [ "$expect" = sigpipe ] && expected_sigpipe "$@"; then result=sigpipe; fi
+    if [ "$output" = default ] || [ "$output" = ignore ]; then
+      if ! expected_closed_pipe "$@"; then
+        result=different
+      elif [ "$output" = ignore ]; then
+        result=sigpipe
+      fi
+    fi
     if [ "$result" = different ] && [ "$expect" = reworded ]; then
       # Go refused the list, and Blood has to do the same with the same start of the message.
       sed -i -E 's/^(labrig: parse labctl JSON: ).+/\1/' "$work/go/stderr" "$work/blood/stderr"
@@ -216,7 +231,7 @@ compare() { # EXPECT NAME ARGS...
     fi
     # The default title holds the minute, which can turn between the two runs.
     tries=$((tries + 1))
-    { [ "$result" = different ] && [ "$expect" = same ] && [ "$tries" -lt 2 ]; } || break
+    { [ "$result" = different ] && [ "$expect" = same ] && [ -z "$output" ] && [ "$tries" -lt 2 ]; } || break
   done
   environment=()
   signal=
@@ -567,10 +582,10 @@ for c in "init bash" "mise-config" "ls --json" "ls" "version" "help" "setup" "up
   read -ra words <<<"$c"
   output=full
   same "$c with output full" "${words[@]}"
-  output=ignore
-  same "$c with a closed pipe and SIGPIPE ignored" "${words[@]}"
   output=default
-  compare sigpipe "$c with a closed pipe and default SIGPIPE" "${words[@]}"
+  same "$c with a closed pipe and default SIGPIPE" "${words[@]}"
+  output=ignore
+  compare sigpipe "$c with a closed pipe and SIGPIPE ignored" "${words[@]}"
 done
 output=locked
 same "up waits for the launch lock" up -n x --max-slots 9 --no-equip --no-connect
