@@ -32,9 +32,6 @@ pub fn head(s: str, n: u64) -> str {
     if s.len() <= n { s.clone() } else { s[..s.floor_char_boundary(n)].clone() }
 }
 
-/// Go's `strings.EqualFold`, near enough: both sides lowered.
-pub fn same_folded(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
-
 /// Go's `%q`. Characters above ASCII print as themselves, except the C1 controls, spaces other than
 /// U+0020 and the marks that reorder or hide text. Go decides this from full Unicode tables.
 pub fn quote(s: str) -> str {

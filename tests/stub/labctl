@@ -7,7 +7,8 @@
 #   VERB.code             its exit status
 #   VERB.kill             the signal it dies from
 #   VERB.hang             seconds to hang after reading its input; its process id goes to STUB_DIR/hanging
-#   pause.mark            says "pause" in STUB_DIR/hanging once a destroy has been looked for
+#   VERB.noisy            the same, and it prints "still busy" as an error all the while
+#   pause.mark            says "pause" in STUB_DIR/hanging a moment after a destroy has been looked for
 #
 # It records each call in STUB_DIR/calls, one argument per <...>, and what it was fed in STUB_DIR/stdin.
 set -u
@@ -29,10 +30,18 @@ if [ -e "$here/$verb.hang" ]; then
   mv "$here/hanging.new" "$here/hanging"
   exec sleep "$(cat "$here/$verb.hang")"
 fi
+if [ -e "$here/$verb.noisy" ]; then
+  end=$((SECONDS + $(cat "$here/$verb.noisy")))
+  echo "still busy" >&2
+  echo $$ >"$here/hanging.new"
+  mv "$here/hanging.new" "$here/hanging"
+  while [ "$SECONDS" -lt "$end" ]; do echo "still busy" >&2; sleep 0.01; done
+fi
 if [ "$verb" = list ] && [ -e "$here/destroyed" ]; then
   n=$(($(cat "$here/reads" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$here/reads"
-  if [ -e "$here/pause.mark" ]; then echo pause >"$here/hanging"; fi
+  # By then this list has been read, and labrig waits a second before it asks for the next.
+  if [ -e "$here/pause.mark" ]; then (sleep 0.3; echo pause >"$here/hanging") </dev/null >/dev/null 2>&1 & fi
   for file in "list-after.$n.json" list-after.json list.json; do
     if [ -e "$here/$file" ]; then cat "$here/$file"; break; fi
   done

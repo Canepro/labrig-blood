@@ -10,10 +10,12 @@
 | Keep the program's name and `dev` version | Calling it `labrig-blood` | Every message and help text would differ for no reason |
 | Fail loudly at the Windows `PATH` step | Skipping it or porting it untested | No Windows machine was available to test it on |
 | Keep the check and equip scripts as shell files with marks to fill in | Building them from pieces of text | shellcheck can read them |
-| One package, with a search that ties effects to files | A package for each effect | Several packages are a lot of structure for 2,000 lines |
+| One package, with a search that ties effects to files | A package for each effect, or a service for files like the one for labctl | More structure than 2,000 lines need. Either would let the compiler do what the search does |
 | Build the Go program from the public module at a fixed commit | Using a checkout of labrig | The comparison can't touch labrig and gives the same result on any machine |
 | Write the comparison in bash | Writing it in Go or Blood | It is mostly starting programs and comparing files |
-| Known differences have to keep differing | Leaving those cases out | The list can't go stale without the checks failing |
+| Known differences must differ in wording and in nothing else | Leaving those cases out | The list can't go stale, and a real difference can't hide behind it |
+| Refuse a list with one unreadable event, as Go does | Reading only the last event, the one that counts | A list that is partly unreadable shouldn't free a slot |
+| Measure builds from empty caches, with processor time | Wall time with the machine's cache | Earlier runs of the benchmark made Blood look faster than it is |
 | Take the Windows plan from Go's own output | Writing the expected text by hand | A mistake in reading the Go code would be in both |
 | Leave six ignored errors with a comment each | Handling them so that the linter is silent | Nothing useful could be done with those errors |
 | Test on the worker only | Testing on a real playground | The brief ruled playgrounds out |

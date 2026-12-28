@@ -60,9 +60,11 @@ if [ -z "$shard" ]; then
   failed=0
   for pid in "${running[@]}"; do wait "$pid" || failed=1; done
   cat "$work"/said.*
-  cat "$work"/report.? >"$report"
-  if [ "$lock" = 0 ]; then printf 'same\t1\tup gives up on a lock that stays held\n' >>"$report"; else echo "NOT AS EXPECTED: giving up on the lock"; cat "$work/lock-said"; failed=1; fi
-  echo "$(grep -c ^same "$report") cases match, $(grep -c ^different "$report" || true) differ"
+  all=$work/all
+  cat "$work"/report.* >"$all"
+  if [ "$lock" = 0 ]; then printf 'same\t1\tup gives up on a lock that stays held\n' >>"$all"; else echo "NOT AS EXPECTED: giving up on the lock"; cat "$work/lock-said"; failed=1; fi
+  echo "$(grep -c ^same "$all" || true) cases match, $(grep -c ^reworded "$all" || true) differ in wording only, $(grep -c ^different "$all" || true) differ"
+  cat "$all" >"$report"
   exit "$failed"
 fi
 
@@ -128,13 +130,16 @@ run_one() { # BINARY OUTDIR ARGS...
     local pid=$!
     # Wait until the stub says it hangs, then stop labrig itself and not the stub.
     for _ in $(seq 100); do [ -e "$work/live/stub/hanging" ] && break; sleep 0.05; done
+    [ -e "$work/live/stub/hanging" ] || { echo "the stub never got to hang: $*"; exit 1; }
     kill "-$signal" "$pid"
     wait "$pid" || code=$?
     local child
-    child=$(cat "$work/live/stub/hanging" 2>/dev/null || echo none)
-    if [ "$child" != none ] && [ "$child" != pause ]; then
+    child=$(cat "$work/live/stub/hanging")
+    if [ "$child" != pause ]; then
       if kill -0 "$child" 2>/dev/null; then echo "labctl still runs" >"$out/child"; kill -9 "$child"; else echo "labctl is gone" >"$out/child"; fi
     fi
+    # How often a noisy stub gets to speak before it is stopped is chance.
+    sed -i '/^still busy$/d' "$out/stderr"
   elif [ "$output" = full ]; then
     env -i "${vars[@]}" "$binary" "$@" >/dev/full 2>"$out/stderr" </dev/null || code=$?
   elif [ "$output" = closed ]; then
@@ -146,7 +151,7 @@ run_one() { # BINARY OUTDIR ARGS...
     mkdir -p "$work/live/home/.cache/labrig"
     flock "$work/live/home/.cache/labrig/up.lock" sleep 1 &
     local holder=$!
-    sleep 0.2
+    while flock -n "$work/live/home/.cache/labrig/up.lock" true; do sleep 0.01; done
     env -i "${vars[@]}" "$binary" "$@" >"$out/stdout" 2>"$out/stderr" </dev/null || code=$?
     if kill -0 "$holder" 2>/dev/null; then echo "started while locked" >"$out/lock"; else echo "waited" >"$out/lock"; fi
     wait "$holder"
@@ -177,6 +182,11 @@ compare() { # EXPECT NAME ARGS...
     run_one "$blood" "$work/blood" "$@"
     local result=same
     diff -r "$work/go" "$work/blood" >"$work/diff" || result=different
+    if [ "$result" = different ] && [ "$expect" = reworded ]; then
+      # Go refused the list, and Blood has to do the same with the same start of the message.
+      sed -i -E 's/^(labrig: parse labctl JSON: ).+/\1/' "$work/go/stderr" "$work/blood/stderr"
+      if [ "$(cat "$work/go/exit")" = 1 ] && diff -r "$work/go" "$work/blood" >"$work/diff"; then result=reworded; fi
+    fi
     # The default title holds the minute, which can turn between the two runs.
     tries=$((tries + 1))
     { [ "$result" = different ] && [ "$expect" = same ] && [ "$tries" -lt 2 ]; } || break
@@ -194,8 +204,9 @@ compare() { # EXPECT NAME ARGS...
   sed 's/^/    /' "$work/diff" | head -20
 }
 same() { compare same "$@"; }
-# A difference listed in docs/comparison.md. It is an error when it disappears, so the list stays true.
-differs() { compare different "$@"; }
+# A list that both refuse, each in its own words after the same start, as docs/comparison.md says. It
+# is an error when anything else differs, and also when nothing does, so that page stays true.
+reworded() { compare reworded "$@"; }
 
 # --- cases --------------------------------------------------------------------------------------
 
@@ -427,9 +438,10 @@ for bad in '' '   ' '[{}]' '[null]' '[{"id":"  "}]' '[{"id":"a"},{"title":"b"}]'
   echo "$bad" | stubbed list.json
   same "ls of the bad list '$bad'" ls
 done
-for bad in '{' '[{"id":"a"}' '{"id":"a"}' '[1]' '[{"id":5}]' '[{"id":"a","expiresIn":1.5}]' '[{"id":"a","status":[]}]' '"x"' '[] x'; do
+for bad in '{' '[{"id":"a"}' '{"id":"a"}' '[1]' '[{"id":5}]' '[{"id":"a","expiresIn":1.5}]' '[{"id":"a","status":[]}]' '"x"' '[] x' \
+  '[{"id":"a","status":{"stateEvents":[1,{"state":"RUNNING"}]}}]' '[{"id":"a","status":{"stateEvents":[{"state":9},{"state":"RUNNING"}]}}]'; do
   echo "$bad" | stubbed list.json
-  differs "ls of the malformed list '$bad' (other words after the same start)" ls
+  reworded "ls of the malformed list '$bad' (other words after the same start)" ls
 done
 usual
 echo 1 | stubbed list.code
@@ -511,6 +523,10 @@ for s in INT TERM; do
   echo 30 | stubbed ssh.hang
   signal=$s
   same "SIG$s while tools install" up docker -n x
+  usual
+  echo 4 | stubbed ssh.noisy
+  signal=$s
+  same "SIG$s while an install keeps printing" up docker -n x
   lone
   sessions "$(session 6b1fef62a262bea85ec240e8 lab-demo ubuntu-26-04 STOPPING)" | stubbed list-after.json
   touch "$fixture/stub/pause.mark"

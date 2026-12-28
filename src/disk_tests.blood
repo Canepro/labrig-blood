@@ -56,14 +56,14 @@ test "portable tools are found where they are unpacked" {
         let tmp = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move tmp)
         let root = tmp.path().clone()
-        for file in ["git/cmd/git.exe", "git/mingw64/bin/x.dll", "git/usr/bin/env.exe", "MobaXterm/MobaXterm_Personal_25.exe", "pwsh/readme"] {
+        for file in ["git/cmd/git.exe", "git/bin/git.exe", "MobaXterm/MobaXterm_Personal_25.exe", "pwsh/readme"] {
             let path = labrig.gotext.join(root, file)
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
             std.sys.Fs.write(path, b"stub")?
         }
         assert portable_tools(root) == [
-            labrig.setup.Portable { name: "git", program: "$root/git/cmd/git.exe", dirs: ["$root/git/cmd", "$root/git/mingw64/bin", "$root/git/usr/bin"], is_gui: false },
-            labrig.setup.Portable { name: "MobaXterm", program: "$root/MobaXterm/MobaXterm_Personal_25.exe", dirs: [], is_gui: true },
+            labrig.setup.Portable { name: "git", program: "$root/git/cmd/git.exe", is_gui: false },
+            labrig.setup.Portable { name: "MobaXterm", program: "$root/MobaXterm/MobaXterm_Personal_25.exe", is_gui: true },
         ]
     }
 }

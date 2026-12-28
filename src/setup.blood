@@ -7,14 +7,12 @@ pub struct WindowsTool {
     pub scoop: str
     /// The places its program can be, below its own directory. One `*` stands for anything.
     pub programs: str
-    /// More directories it needs on `PATH`.
-    pub more_dirs: str = ""
     pub is_gui: bool = false
 }
 
 pub const WINDOWS_TOOLS: [WindowsTool; 4] = [
     WindowsTool { name: "pwsh", scoop: "pwsh", programs: "pwsh.exe" },
-    WindowsTool { name: "git", scoop: "git", programs: "cmd/git.exe bin/git.exe mingw64/bin/git.exe", more_dirs: "mingw64/bin usr/bin" },
+    WindowsTool { name: "git", scoop: "git", programs: "cmd/git.exe bin/git.exe mingw64/bin/git.exe" },
     WindowsTool { name: "azure-cli", scoop: "azure-cli", programs: "bin/az.cmd az.cmd" },
     WindowsTool { name: "MobaXterm", scoop: "extras/mobaxterm", programs: "MobaXterm.exe MobaXterm_Personal_*.exe", is_gui: true },
 ]
@@ -24,8 +22,6 @@ pub const WINDOWS_TOOLS: [WindowsTool; 4] = [
 pub struct Portable {
     pub name: str
     pub program: str
-    /// What it needs on `PATH`. Empty for a GUI program.
-    pub dirs: Vec<str>
     pub is_gui: bool
 }
 

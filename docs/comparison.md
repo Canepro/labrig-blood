@@ -2,8 +2,8 @@
 
 This compares labrig in Go (commit b3b4158, Go 1.27.4) with this copy in Blood 0.0.25. Blood gives a
 smaller program that starts a little faster, and it keeps side effects apart in a way Go can't. Go
-builds for every platform from one machine, needs nothing installed where it runs, and rebuilds
-faster after a change.
+builds faster, almost four times as fast after a change. It also builds for every platform from one
+machine and needs nothing installed where it runs.
 
 ## Side by side
 
@@ -12,32 +12,36 @@ faster after a change.
 | Program, release build | 3.34 MB | 0.84 MB |
 | What it needs to run | Nothing | The system C library, 2.34 or newer in this build |
 | Platforms built from this Linux arm64 host | 5 of 5 | 1 of those 5 |
-| Clean build, empty cache | 6.0 s | 3.0 s |
-| Clean build, standard library already built | 0.43 s | Always so, see above |
-| Build after changing one line | 0.55 s | 0.77 s |
-| Check only, after changing one line | 0.48 s (`go vet`) | 0.06 s (`blood check`) |
-| `version`, `init`, `mise-config`, `setup` | 5.0 to 5.5 ms | 3.8 to 4.2 ms |
-| `ls` with 3 sessions | 9.2 ms | 7.4 ms |
-| `ls` with 5,000 sessions | 64 ms | 44 ms |
-| Memory for `ls` with 5,000 sessions | 13.5 MiB | 18.6 MiB |
-| Source without tests | 91 KB | 85 KB |
-| Behaviour cases that match | Reference | 334 of 343 |
+| First build, nothing cached | 5.9 s | 8.0 s |
+| New checkout, one line changed, built on this machine before | 0.53 s | 4.1 s |
+| Build after changing one line | 0.58 s | 2.1 s |
+| Check and lint after changing one line | 0.58 s (`go vet`) | 0.22 s (`blood check`, `blood lint`) |
+| `version`, `init`, `mise-config`, `setup` | 6.2 to 6.9 ms | 4.6 to 5.1 ms |
+| `ls` with 3 sessions | 9.8 ms | 7.9 ms |
+| `ls` with 5,000 sessions | 68 ms | 40 ms |
+| Memory for `ls` with 5,000 sessions | 14.1 MiB | 18.0 MiB |
+| Source without tests | 91 KB, 86 without the Windows-only files | 89 KB, which has no such files |
+| Behaviour cases that match | Reference | 336 of 347 |
 
 How to read these:
 
-- `scripts/bench.sh` made the numbers on an 8-core Arm Neoverse-N1 worker shared with other jobs. They
-  are medians: 3 clean builds, 5 builds after a change, 100 launches of each command (25 of the long
-  `ls`), with the two programs taking turns.
-- Starting any program took 3.5 ms in the same harness. So about 0.4 ms of a Blood launch is its own,
-  against 1.6 ms for Go. Nobody will feel either.
-- The run times came out the same in two runs. The build times moved with the load on the worker. Three
-  runs gave 0.43 to 0.64 s for Go after a change and 0.77 to 2.0 s for Blood.
-- An empty cache is harder on Go, because Go compiles its standard library then and Blood ships its own
-  compiled.
+- `scripts/bench.sh` made the numbers on an 8-core Arm Neoverse-N1 worker that was busy with other jobs.
+  They are medians: 3 first builds, 5 builds after a change, 100 launches of each command (25 of the
+  long `ls`), 5 measurements of memory, with the two programs taking turns.
+- Processor time depends less on other jobs, and it agrees. A first build took 20 s of it in Go and 28 s
+  in Blood, and a build after a change 0.7 s and 2.2 s.
+- The fastest launches of the quick commands took 5.0 to 5.6 ms in Go and 4.0 to 4.2 ms in Blood.
+  Starting any program took 3.9 ms, so hardly any of a Blood launch is its own. Nobody will feel either.
+- Both compile the part of their standard library they use on a first build.
+- Blood has a cache in the project and one for the whole machine. A change that the machine has built
+  before comes back in 0.8 s. The first version of this page gave that as the time after a change,
+  because the benchmark repeated its own edits. It now starts with both caches empty.
+- `blood check` alone took 0.10 s. It covers types and ownership, tests included. `go vet` also looks
+  for mistakes, so the fair match is `blood check` with `blood lint`.
 - The time for `ls` includes the stand-in for labctl that prints the list.
 - The Go size is with the flags labrig's releases use, `-s -w -trimpath`. A plain `go build` gives
   4.94 MB. Blood with `--opt z` gives 0.61 MB, whose speed wasn't measured.
-- The Blood source is smaller partly because it leaves out the Windows registry code.
+- The Blood source includes 4 KB of shell script kept as files. Go has the same scripts inside its code.
 
 ### Other platforms
 
@@ -59,25 +63,31 @@ behind with their permissions.
 | `init` for bash, zsh and PowerShell, with and without `--no-kube` | Match |
 | `mise-config` for every profile and playground type | Match |
 | `setup`, as a dry run and with `--apply`, over earlier files, links and unwritable directories | Match |
-| `up`, `equip`, `check`, `ssh`, `ls`, `down`, `catalog` | Match, apart from the 9 cases below |
+| `up`, `equip`, `check`, `ssh`, `ls`, `down`, `catalog` | Match, apart from the 11 cases below |
 | Slot limit, protected names, the launch lock, bad numbers | Match |
 | Ctrl-C and `kill` while labctl runs, output that can't be written | Match |
-| `ls` when labctl prints a malformed list | 9 cases differ in wording only |
+| `ls` when labctl prints a malformed list | 11 cases differ in wording only |
 | `setup` on Windows, the printed plan | Matches text printed by Go. No Windows build was run |
 | `setup --apply` on Windows, changing the User `PATH` | Not ported |
 | Version, commit and date stamped into a release | Not ported. Both print `dev` when built from source |
 
-In the 9 differing cases both programs start with `parse labctl JSON:` and end with exit code 1. After
-that Go quotes its JSON library, which names Go types:
+In the 11 differing cases both programs start with `parse labctl JSON:` and end with exit code 1. The
+comparison checks that nothing else differs. After that start Go quotes its JSON library, which names
+Go types:
 
 ```text
 Go     session entry 0: json: cannot unmarshal number into Go struct field Session.id of type string
 Blood  session entry 0: id is not a string but a number
 ```
 
-Three more differences are known from reading the code and have no case: Blood accepts a wrong type in
-a field labrig never reads, replaces an argument that isn't valid UTF-8, and may quote rare unprintable
-Unicode characters differently.
+A few more differences are known from reading the code and have no case. Blood
+
+- accepts a wrong type in a field labrig never reads
+- replaces an argument that isn't valid UTF-8
+- may quote rare unprintable Unicode characters differently
+- leaves out what labctl had printed as an error when labrig is stopped during a quiet call
+- words an error differently when a link points nowhere in place of a config directory, or when the new
+  config can't be moved into place
 
 labrig has 32 Go tests. What 26 of them protect is covered here by a unit test or a comparison. Five
 test the shell scripts, which are the same bytes in both programs. The last one tests the Windows

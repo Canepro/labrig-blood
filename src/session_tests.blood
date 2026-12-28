@@ -27,7 +27,10 @@ test "a list as labctl prints it is read" {
 }
 
 test "a list that could hide a session is refused" {
-    for bad in ["", "  \n", "{", "{}", "[{}]", "[null]", "[1]", r#"[{"id":" "}]"#, r#"[{"id":7}]"#, r#"[{"id":"a","status":[]}]"#, r#"[{"id":"a"}, {"title":"b"}]"#] {
+    for bad in [
+        "", "  \n", "{", "{}", "[{}]", "[null]", "[1]", "[] x", r#"[{"id":" "}]"#, r#"[{"id":7}]"#, r#"[{"id":"a","status":[]}]"#,
+        r#"[{"id":"a"}, {"title":"b"}]"#, r#"[{"id":"a","expiresIn":1.5}]"#, r#"[{"id":"a","status":{"stateEvents":[1,{"state":"RUNNING"}]}}]"#,
+    ] {
         assert (try parse(bad)) is .Err(_)
     }
 }

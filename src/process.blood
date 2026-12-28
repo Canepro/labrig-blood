@@ -66,9 +66,11 @@ priv fn relay(mut child: std.sys.IoChild) -> (str, bool) needs { std.sys.Stdio, 
     let all = std.bytes.Bytes.new()
     let chunk = std.bytes.Bytes.new()
     loop {
+        // Before each read, not only after a quiet one, or a child that keeps talking can't be stopped.
+        if told_to_stop() { return (std.text.from_utf8_lossy(all), true) }
         chunk.clear()
         let n = child.read_stderr_within(mut chunk, LOOK_MS * 1_000_000) catch {
-            std.sys.IoError { kind: .TimedOut, .. } => if told_to_stop() { return (std.text.from_utf8_lossy(all), true) } else { continue },
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
             std.sys.IoError { .. } => break,
         }
         if n == 0 { break }

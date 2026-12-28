@@ -134,22 +134,13 @@ priv fn discard(temp: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(
 
 // Portable Windows tools
 
-/// The first program of each portable tool that is unpacked under `root`, and the directories it
-/// needs on `PATH`.
+/// The first program of each portable tool that is unpacked under `root`.
 pub fn portable_tools(root: str) -> Vec<labrig.setup.Portable> needs { std.sys.Fs } {
     let found: Vec<labrig.setup.Portable> = []
     for tool in labrig.setup.WINDOWS_TOOLS {
         let base = labrig.gotext.join(root, tool.name)
         let .Some(program) = first_program(base, tool.programs.split(" ")) else { continue }
-        let dirs: Vec<str> = []
-        if !tool.is_gui {
-            dirs.push(std.path.parent(program) ?? base.clone())
-            for extra in tool.more_dirs.split(" ") {
-                let dir = labrig.gotext.join(base, extra)
-                if !extra.is_empty() && look(dir) is .Some(st) && st.kind is .Dir { dirs.push(dir) }
-            }
-        }
-        found.push(labrig.setup.Portable { name: tool.name.clone(), program, dirs, is_gui: tool.is_gui })
+        found.push(labrig.setup.Portable { name: tool.name.clone(), program, is_gui: tool.is_gui })
     }
     found
 }

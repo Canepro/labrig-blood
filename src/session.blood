@@ -213,7 +213,8 @@ priv fn read_session(v: std.json.Value, at: str) -> Session fails { labrig.fault
     expect_object(status, at, "status")?
     let place = field(v, "playground")
     expect_object(place, at, "playground")?
-    let events = list(status, "stateEvents", at)?
+    let event = ""
+    for e in list(status, "stateEvents", at)? { event = state_of(e, at)? }
     let machines: Vec<str> = []
     for m in list(status, "machines", at)? { machines.push(state_of(m, at)?) }
     let expires = field(v, "expiresIn")
@@ -224,7 +225,7 @@ priv fn read_session(v: std.json.Value, at: str) -> Session fails { labrig.fault
         playground: string(place, "name", at)?,
         page_url: string(v, "pageUrl", at)?,
         expires_in_ms: ms,
-        event: if events.is_empty() { "" } else { state_of(events[events.len() - 1], at)? },
+        event,
         machines,
     }
 }
@@ -239,7 +240,7 @@ priv fn field(v: std.json.Value, name: str) -> std.json.Value {
     let found: std.json.Value = .Null
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
-            if labrig.gotext.same_folded(keys.get(i), name) { found = values.get(i).clone() }
+            if std.text.eq_fold(keys.get(i), name) { found = values.get(i).clone() }
         }
     }
     found

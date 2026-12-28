@@ -43,8 +43,8 @@ Blood's reference is on disk in `~/.blood/default/share/skill/`. Start with `SKI
 ## Changing it
 
 - A change in behaviour needs a case in `scripts/parity.sh`. `same` expects both programs to agree.
-  `differs` is for a difference listed in [the comparison](docs/comparison.md), and it fails when the
-  difference disappears.
+  `reworded` is for a list that both refuse in different words, as [the comparison](docs/comparison.md)
+  says. It fails when anything else differs, and when nothing does.
 - `assets/bootstrap.sh`, `aliases.sh` and `aliases.ps1` are labrig's own files. Don't edit them here.
 - The files in `tests/golden/` were printed by Go's `FormatPlan`, because this host can't run a
   Windows build. Don't write them by hand.

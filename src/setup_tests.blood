@@ -16,8 +16,8 @@ test "the Windows plan reads like the Go version's" {
         check_plan("windows-scoop-mise", true, true, [])?
         check_plan("windows-portable-mise", false, true, [])?
         check_plan("windows-portable", false, false, [
-            Portable { name: "git", program: "/h/Tools/git/cmd/git.exe", dirs: ["/h/Tools/git/cmd"], is_gui: false },
-            Portable { name: "MobaXterm", program: "/h/Tools/MobaXterm/MobaXterm.exe", dirs: [], is_gui: true },
+            Portable { name: "git", program: "/h/Tools/git/cmd/git.exe", is_gui: false },
+            Portable { name: "MobaXterm", program: "/h/Tools/MobaXterm/MobaXterm.exe", is_gui: true },
         ])?
     }
 }

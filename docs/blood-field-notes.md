@@ -16,7 +16,7 @@ the held lock, has to be given back on every path or the code doesn't compile.
 **Processes and files.** The library has bounded waits on a child, reads with a time limit, file locks,
 atomic renames and signal watching. None of it needed C.
 
-**Quick answers.** `blood check` takes well under 0.1 s after a change.
+**Quick answers.** `blood check` takes about 0.1 s after a change.
 
 ## What cost time
 
@@ -36,7 +36,10 @@ atomic renames and signal watching. None of it needed C.
 | The linter and expected errors | An arm that turns "not found" into an empty value counts as swallowing an error, and fails the run | Returned an `Option`, or matched on the result. Six ignored errors stay as advice that doesn't fail |
 | Building for other platforms | See [the comparison](comparison.md#other-platforms) | Built only for the host |
 | No formatter | `blood fmt` isn't implemented | Kept to one style by hand |
+| Slow builds after a small change | Changing one word in one text takes about 2 s. `--self-profile` shows most of that in `lib_llvm`, which compiles again although one function changed | Nothing. `blood check` answers most questions without a build |
+| A second cache | `--db` moves the project's cache, but compiled code is also kept for the whole machine. That made a benchmark look fast | Set `BLOOD_CACHE_DIR` as well. It has to be outside any checkout |
 
-One bug was ours and worth knowing: reading a child's errors in small waits also received the signal to
-stop, and dropped it. labrig then waited for a child it should have ended. The type system doesn't
-catch that. The comparison with Go did.
+Two bugs were ours and worth knowing, because the type system catches neither. Reading a child's errors
+in small waits also received the signal to stop, and dropped it. The comparison with Go found that one.
+The repair then looked for the signal only when the child was quiet, so Ctrl-C did nothing while an
+install kept printing. A reviewer found that, and the comparison has a case for it now.

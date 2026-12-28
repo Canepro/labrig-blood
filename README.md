@@ -30,15 +30,17 @@ the real one.
 ## What it may touch
 
 `package.blood` lists the effects the program may use, and there is no network among them. Each
-effect also stays in its own file:
+kind of effect also has its own file:
 
-| File in `src/` | What it alone does |
+| File in `src/` | What it does |
 | --- | --- |
-| `process` | Starts a program, and labctl is the only one it starts |
+| `process` | Finds labctl and starts it. Nothing else starts a program. It passes on labctl's errors while tools install |
 | `labctl` | Decides what labctl is asked, which is all that labrig does on the network |
-| `disk` | Opens, writes and locks files |
-| `pause` | Listens for Ctrl-C and `kill` |
-| `cli` | Prints, and picks the command |
+| `disk` | Opens, writes and locks files. Nothing else does |
+| `pause` | Listens for Ctrl-C and `kill`. Nothing else does |
+| `cli` | Picks the command and prints |
+| `main` | Connects these to the real system, and prints an error if that fails |
 
-The compiler holds each function to the effects it names. `scripts/check.sh` holds each effect to
-its file.
+The compiler holds each function to the effects it names. It has no notion of an effect that belongs
+to a file, so `scripts/check.sh` searches the files for the names of the library functions. That
+catches a slip, and it is weaker than what the compiler does.
